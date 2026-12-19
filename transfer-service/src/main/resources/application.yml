@@ -1,0 +1,23 @@
+spring:
+  application:
+    name: transfer-service
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: 8082
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: transfer-service
+    description: Money transfers between accounts, with limits and idempotency

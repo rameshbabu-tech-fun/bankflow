@@ -1,0 +1,23 @@
+spring:
+  application:
+    name: account-service
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: 8081
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: account-service
+    description: Customers, accounts, balances and the ledger

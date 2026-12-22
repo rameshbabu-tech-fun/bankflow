@@ -97,6 +97,49 @@ curl -i -X POST localhost:8081/api/v1/accounts/100000000001/freeze
 
 Invalid input gets `400`, an unknown account or customer `404`, and an action the account's status does not allow `409`.
 
+### See the error responses (Day 4)
+
+Every error has the same JSON shape, the [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) "Problem Details" standard.
+With the account-service running:
+
+```bash
+# Two wrong fields: 400, with one entry per field under "errors"
+curl -i -X POST localhost:8081/api/v1/accounts -H "Content-Type: application/json" \
+  -d '{"type":"SAVINGS","currency":"XAU"}'
+
+# An account that does not exist: 404
+curl -i localhost:8081/api/v1/accounts/999999999999
+
+# Closing an account that still holds money: 409
+curl -i -X POST localhost:8081/api/v1/accounts/100000000002/close
+```
+
+The first one answers:
+
+```json
+{
+  "type": "urn:bankflow:problem:invalid-request",
+  "title": "Invalid request",
+  "status": 400,
+  "detail": "Some values are missing or not valid.",
+  "instance": "/api/v1/accounts",
+  "errors": [
+    { "field": "currency", "message": "must be a real currency" },
+    { "field": "customerId", "message": "must not be null" }
+  ]
+}
+```
+
+| `type` (after `urn:bankflow:problem:`) | Status | Meaning |
+|---|---|---|
+| `invalid-request` | 400 | The body, a field or the account number is not valid |
+| `account-not-found`, `customer-not-found` | 404 | No such account or customer |
+| `account-state` | 409 | The account's status or balance does not allow the action |
+| `concurrent-update` | 409 | Another request changed the account at the same moment; load it again and retry |
+| `internal-error` | 500 | Unexpected failure; details are only in the server log |
+
+Errors that Spring itself detects, such as an unsupported method, have the same shape without a bankflow `type`.
+
 ### Use a real PostgreSQL
 
 To use a real PostgreSQL instead, start it with the `postgres` profile
@@ -110,10 +153,11 @@ schema migrations, never the demo data.
 | 1 | Maven multi-module skeleton, `Money` value type with unit tests, health checks on every service, GitHub Actions CI with JaCoCo coverage |
 | 2 | `Customer` and `Account` JPA entities with business rules, Flyway schema migration plus local demo data, Spring Data repositories, unit tests and `@DataJpaTest` repository tests (unique constraints, lazy loading, optimistic locking) |
 | 3 | Account REST API (open, view, list, freeze, unfreeze, close) with Bean Validation, a transactional service layer, `@WebMvcTest` controller tests and end-to-end API tests |
+| 4 | One error format for the whole API (RFC 9457 Problem Details) with field-level messages, a clean `409` when two updates clash, Mockito unit tests for the service layer and a test that provokes a real update clash |
 
 ## Roadmap
 
-- [ ] Week 1 (in progress): project foundation and the account service (Days 1 to 3 done)
+- [ ] Week 1 (in progress): project foundation and the account service (Days 1 to 4 done)
 - [ ] Week 2: transfers, double-entry ledger, idempotency and limits
 - [ ] Week 3: transactional outbox, Kafka events, notifications, Keycloak security, gateway
 - [ ] Week 4: resilience, observability, Docker and Kubernetes, AWS deployment guide
@@ -126,7 +170,9 @@ schema migrations, never the demo data.
   which reject non-positive amounts, other currencies, overdrafts and frozen or closed accounts. An account can only
   close at a zero balance.
 - **Optimistic locking** (`@Version`) on customers and accounts: two concurrent updates to the same account cannot
-  silently overwrite each other; the later one fails and can be retried.
+  silently overwrite each other; the later one gets a `409` and can be retried.
+- **One place turns exceptions into HTTP.** Business exceptions know nothing about status codes; `ApiExceptionHandler`
+  maps them, so every error looks the same and unexpected ones never leak internals.
 - **Flyway owns the schema.** Hibernate runs with `ddl-auto: validate`, so an entity that drifts from the SQL fails
   at startup and in the tests. Balances are `NUMERIC(19,4)`, never floating point.
 - **UUID ids assigned in Java**, so `equals`/`hashCode` are stable before and after saving.

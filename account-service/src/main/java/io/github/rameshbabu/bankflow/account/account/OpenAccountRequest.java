@@ -1,6 +1,5 @@
 package io.github.rameshbabu.bankflow.account.account;
 
-import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotNull;
 import java.util.Currency;
 import java.util.UUID;
@@ -12,11 +11,4 @@ import java.util.UUID;
  * arrives through a deposit or transfer.
  */
 public record OpenAccountRequest(
-        @NotNull UUID customerId, @NotNull AccountType type, @NotNull Currency currency) {
-
-    /** ISO 4217 also lists codes that are not spendable money, such as XAU (gold) and XXX (none). */
-    @AssertTrue(message = "currency must be a real currency")
-    boolean isCurrencySpendable() {
-        return currency == null || currency.getDefaultFractionDigits() >= 0;
-    }
-}
+        @NotNull UUID customerId, @NotNull AccountType type, @NotNull @SpendableCurrency Currency currency) {}

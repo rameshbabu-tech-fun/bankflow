@@ -14,6 +14,7 @@ import io.github.rameshbabu.bankflow.account.account.AccountNotFoundException;
 import io.github.rameshbabu.bankflow.account.account.AccountService;
 import io.github.rameshbabu.bankflow.account.account.AccountStateException;
 import io.github.rameshbabu.bankflow.account.customer.CustomerNotFoundException;
+import io.github.rameshbabu.bankflow.account.statement.StatementService;
 import java.util.UUID;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
@@ -40,6 +41,9 @@ class ApiExceptionHandlerTest {
 
     @MockitoBean
     private AccountService service;
+
+    @MockitoBean
+    private StatementService statements;
 
     private static void expectProblem(ResultActions result, int status, String type) throws Exception {
         result.andExpect(status().is(status))

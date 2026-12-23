@@ -17,6 +17,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -78,12 +79,12 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                 ex, problem, new HttpHeaders(), HttpStatus.INTERNAL_SERVER_ERROR, request);
     }
 
-    /** A request body that was read but breaks the validation rules. */
+    /** A request body, or a group of query parameters, that breaks the validation rules. */
     @Override
     protected ResponseEntity<Object> handleMethodArgumentNotValid(
             MethodArgumentNotValidException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
         List<FieldProblem> errors = ex.getFieldErrors().stream()
-                .map(error -> new FieldProblem(error.getField(), error.getDefaultMessage()))
+                .map(ApiExceptionHandler::fieldProblem)
                 .toList();
         return handleExceptionInternal(ex, invalidRequest(errors), headers, status, request);
     }
@@ -97,8 +98,10 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         }
         List<FieldProblem> errors = ex.getParameterValidationResults().stream()
                 .flatMap(result -> result.getResolvableErrors().stream()
-                        .map(error -> new FieldProblem(
-                                result.getMethodParameter().getParameterName(), error.getDefaultMessage())))
+                        .map(error -> error instanceof FieldError fieldError
+                                ? fieldProblem(fieldError)
+                                : new FieldProblem(
+                                        result.getMethodParameter().getParameterName(), error.getDefaultMessage())))
                 .toList();
         return handleExceptionInternal(ex, invalidRequest(errors), headers, status, request);
     }
@@ -144,6 +147,12 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         problem.setType(URI.create("urn:bankflow:problem:" + type));
         problem.setTitle(title);
         return problem;
+    }
+
+    /** For text that cannot be converted, Spring's own message names Java classes, so it is replaced. */
+    private static FieldProblem fieldProblem(FieldError error) {
+        return new FieldProblem(
+                error.getField(), error.isBindingFailure() ? "is not a valid value" : error.getDefaultMessage());
     }
 
     private static String fieldName(MismatchedInputException ex) {

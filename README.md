@@ -57,7 +57,7 @@ installed but Java. On startup Flyway creates the tables and loads a little demo
 The data is gone when you stop the service.
 
 1. Start it: `./mvnw -pl account-service spring-boot:run` and look for
-   `Successfully applied 2 migrations` in the log.
+   `Successfully applied 4 migrations` in the log.
 2. Open <http://localhost:8081/h2-console> and connect with JDBC URL `jdbc:h2:mem:accounts`, user `sa`, empty
    password.
 3. Try:
@@ -132,13 +132,63 @@ The first one answers:
 
 | `type` (after `urn:bankflow:problem:`) | Status | Meaning |
 |---|---|---|
-| `invalid-request` | 400 | The body, a field or the account number is not valid |
+| `invalid-request` | 400 | The body, a field, a query parameter or the account number is not valid |
 | `account-not-found`, `customer-not-found` | 404 | No such account or customer |
 | `account-state` | 409 | The account's status or balance does not allow the action |
 | `concurrent-update` | 409 | Another request changed the account at the same moment; load it again and retry |
 | `internal-error` | 500 | Unexpected failure; details are only in the server log |
 
 Errors that Spring itself detects, such as an unsupported method, have the same shape without a bankflow `type`.
+
+### Read an account statement (Day 5)
+
+The demo accounts now have some history. With the account-service running:
+
+```bash
+# Newest entries first, three per page; then the next page
+curl "localhost:8081/api/v1/accounts/100000000001/statement?size=3"
+curl "localhost:8081/api/v1/accounts/100000000001/statement?size=3&page=1"
+
+# Money that went out in January, 50 USD or more
+curl "localhost:8081/api/v1/accounts/100000000001/statement?from=2026-01-01&to=2026-01-31&type=DEBIT&minAmount=50"
+
+# Two wrong parameters: 400, naming both
+curl -i "localhost:8081/api/v1/accounts/100000000001/statement?type=GIFT&page=first"
+```
+
+The third one answers:
+
+```json
+{
+  "accountNumber": "100000000001",
+  "currency": "USD",
+  "entries": [
+    {
+      "id": "eeeeeeee-0001-0000-0000-000000000003",
+      "bookedAt": "2026-01-20T10:00:00Z",
+      "type": "DEBIT",
+      "amount": 1200.00,
+      "balanceAfter": 2600.00,
+      "description": "Rent January"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalEntries": 1,
+  "totalPages": 1
+}
+```
+
+`GET /api/v1/accounts/{accountNumber}/statement` takes these parameters, all optional and freely combined:
+
+| Parameter | Meaning |
+|---|---|
+| `from`, `to` | First and last day, both included, as `YYYY-MM-DD` in UTC |
+| `type` | `CREDIT` (money in) or `DEBIT` (money out) |
+| `minAmount`, `maxAmount` | Amount limits, both included |
+| `page`, `size` | Page number from 0 (default 0) and entries per page, 1 to 100 (default 20) |
+
+Statements are read-only for now: entries come from the demo data until the ledger (Day 7) writes them.
 
 ### Use a real PostgreSQL
 
@@ -154,10 +204,11 @@ schema migrations, never the demo data.
 | 2 | `Customer` and `Account` JPA entities with business rules, Flyway schema migration plus local demo data, Spring Data repositories, unit tests and `@DataJpaTest` repository tests (unique constraints, lazy loading, optimistic locking) |
 | 3 | Account REST API (open, view, list, freeze, unfreeze, close) with Bean Validation, a transactional service layer, `@WebMvcTest` controller tests and end-to-end API tests |
 | 4 | One error format for the whole API (RFC 9457 Problem Details) with field-level messages, a clean `409` when two updates clash, Mockito unit tests for the service layer and a test that provokes a real update clash |
+| 5 | Account statements: filter by date, type and amount with JPA Specifications, stable paging, validated query parameters, and tests that put entries exactly on the filter limits |
 
 ## Roadmap
 
-- [ ] Week 1 (in progress): project foundation and the account service (Days 1 to 4 done)
+- [x] Week 1: project foundation and the account service (Days 1 to 5)
 - [ ] Week 2: transfers, double-entry ledger, idempotency and limits
 - [ ] Week 3: transactional outbox, Kafka events, notifications, Keycloak security, gateway
 - [ ] Week 4: resilience, observability, Docker and Kubernetes, AWS deployment guide
@@ -175,6 +226,9 @@ schema migrations, never the demo data.
   maps them, so every error looks the same and unexpected ones never leak internals.
 - **Flyway owns the schema.** Hibernate runs with `ddl-auto: validate`, so an entity that drifts from the SQL fails
   at startup and in the tests. Balances are `NUMERIC(19,4)`, never floating point.
+- **Filters are small, combinable Specifications.** Each optional filter is one condition, so there is no repository
+  method per combination. Results are sorted by time and then id, so no entry is repeated or skipped between pages.
+- **Statement entries never change.** They are history; a mistake is corrected with a new entry.
 - **UUID ids assigned in Java**, so `equals`/`hashCode` are stable before and after saving.
 - **The API never exposes entities.** Requests and responses are records, so internal fields stay private and the
   tables can change without breaking clients.

@@ -51,6 +51,7 @@ class StatementControllerTest {
                 "USD",
                 List.of(new StatementResponse.Entry(
                         UUID.randomUUID(),
+                        UUID.randomUUID(),
                         Instant.parse("2026-01-31T23:30:00Z"),
                         EntryType.DEBIT,
                         new BigDecimal("45.25"),

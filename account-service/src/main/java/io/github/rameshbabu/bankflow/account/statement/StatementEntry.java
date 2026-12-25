@@ -32,6 +32,10 @@ public class StatementEntry {
     @Id
     private UUID id;
 
+    /** The ledger transaction this entry is one side of; null for entries older than the ledger. */
+    @Column(name = "transaction_id")
+    private UUID transactionId;
+
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "account_id", nullable = false)
     private Account account;
@@ -55,9 +59,17 @@ public class StatementEntry {
     /** For JPA only. */
     protected StatementEntry() {}
 
+    /** @param transactionId the ledger transaction, or null for an entry older than the ledger */
     public StatementEntry(
-            Account account, EntryType type, Money amount, Money balanceAfter, String description, Instant bookedAt) {
+            UUID transactionId,
+            Account account,
+            EntryType type,
+            Money amount,
+            Money balanceAfter,
+            String description,
+            Instant bookedAt) {
         this.id = UUID.randomUUID();
+        this.transactionId = transactionId;
         this.account = Objects.requireNonNull(account, "account must not be null");
         this.type = Objects.requireNonNull(type, "type must not be null");
         this.amount = inAccountCurrency(amount);
@@ -79,6 +91,10 @@ public class StatementEntry {
 
     public UUID getId() {
         return id;
+    }
+
+    public UUID getTransactionId() {
+        return transactionId;
     }
 
     public EntryType getType() {

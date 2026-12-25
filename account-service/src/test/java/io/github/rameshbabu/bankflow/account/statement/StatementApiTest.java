@@ -76,7 +76,7 @@ class StatementApiTest {
         Instant sameInstant = Instant.parse("2026-03-01T12:00:00Z");
         entries.saveAllAndFlush(IntStream.range(0, 7)
                 .mapToObj(i -> new StatementEntry(
-                        account, EntryType.CREDIT, usd("1"), usd("1"), "Entry " + i, sameInstant))
+                        null, account, EntryType.CREDIT, usd("1"), usd("1"), "Entry " + i, sameInstant))
                 .toList());
 
         List<UUID> seen = new ArrayList<>();

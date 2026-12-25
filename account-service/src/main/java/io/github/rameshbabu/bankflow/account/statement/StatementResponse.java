@@ -21,8 +21,10 @@ public record StatementResponse(
         long totalEntries,
         int totalPages) {
 
+    /** @param transactionId the ledger transaction, the same on both accounts; null for older entries */
     public record Entry(
             UUID id,
+            UUID transactionId,
             Instant bookedAt,
             EntryType type,
             BigDecimal amount,
@@ -32,6 +34,7 @@ public record StatementResponse(
         static Entry from(StatementEntry entry) {
             return new Entry(
                     entry.getId(),
+                    entry.getTransactionId(),
                     entry.getBookedAt(),
                     entry.getType(),
                     entry.getAmount().amount(),

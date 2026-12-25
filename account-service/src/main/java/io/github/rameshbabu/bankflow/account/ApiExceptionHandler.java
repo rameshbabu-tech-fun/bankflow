@@ -2,7 +2,9 @@ package io.github.rameshbabu.bankflow.account;
 
 import io.github.rameshbabu.bankflow.account.account.AccountNotFoundException;
 import io.github.rameshbabu.bankflow.account.account.AccountStateException;
+import io.github.rameshbabu.bankflow.account.account.InsufficientFundsException;
 import io.github.rameshbabu.bankflow.account.customer.CustomerNotFoundException;
+import io.github.rameshbabu.bankflow.common.CurrencyMismatchException;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -30,7 +32,7 @@ import tools.jackson.databind.exc.MismatchedInputException;
  * Turns every exception into an RFC 9457 "Problem Details" response, so all errors have one shape.
  *
  * <p>This is the only place that decides which HTTP status a business exception gets. The
- * {@code type} is a stable name a client can test for, for example to tell the two kinds of 409
+ * {@code type} is a stable name a client can test for, for example to tell the kinds of 409
  * apart; {@code detail} is for people and may change. Spring's own exceptions (wrong method,
  * missing parameter and so on) are handled by the superclass.
  */
@@ -55,6 +57,16 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler
     ProblemDetail actionNotAllowed(AccountStateException ex) {
         return problem(HttpStatus.CONFLICT, "account-state", "Action not allowed", ex.getMessage());
+    }
+
+    @ExceptionHandler
+    ProblemDetail insufficientFunds(InsufficientFundsException ex) {
+        return problem(HttpStatus.CONFLICT, "insufficient-funds", "Insufficient funds", ex.getMessage());
+    }
+
+    @ExceptionHandler
+    ProblemDetail currencyMismatch(CurrencyMismatchException ex) {
+        return problem(HttpStatus.CONFLICT, "currency-mismatch", "Currency mismatch", ex.getMessage());
     }
 
     /** Two requests changed the same row; {@code @Version} let the first one win. Nothing was saved. */

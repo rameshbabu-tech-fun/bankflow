@@ -48,7 +48,7 @@ class StatementSpecificationsTest {
 
     private static StatementEntry entry(
             Account account, EntryType type, String amount, String description, String bookedAt) {
-        return new StatementEntry(account, type, usd(amount), usd("0"), description, Instant.parse(bookedAt));
+        return new StatementEntry(null, account, type, usd(amount), usd("0"), description, Instant.parse(bookedAt));
     }
 
     private List<String> find(LocalDate from, LocalDate to, EntryType type, String min, String max) {

@@ -17,6 +17,7 @@ spring:
       ddl-auto: validate # Flyway owns the schema; Hibernate only checks that the entities match it
     properties:
       hibernate:
+        order_updates: true # always lock accounts in the same order, so opposite transfers cannot deadlock
         jdbc:
           time_zone: UTC
   flyway:

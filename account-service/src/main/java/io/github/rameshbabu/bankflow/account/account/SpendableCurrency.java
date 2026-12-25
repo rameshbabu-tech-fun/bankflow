@@ -17,7 +17,7 @@ import java.util.Currency;
 @Target({ElementType.FIELD, ElementType.PARAMETER, ElementType.RECORD_COMPONENT})
 @Retention(RetentionPolicy.RUNTIME)
 @Constraint(validatedBy = SpendableCurrency.Validator.class)
-@interface SpendableCurrency {
+public @interface SpendableCurrency {
 
     String message() default "must be a real currency";
 

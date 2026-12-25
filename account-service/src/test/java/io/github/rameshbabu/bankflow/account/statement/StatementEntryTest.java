@@ -17,7 +17,7 @@ class StatementEntryTest {
             "100000000001", new Customer("Ada", "Lovelace", "ada@example.com"), AccountType.CHECKING, Money.USD);
 
     private void create(Money amount) {
-        new StatementEntry(account, EntryType.DEBIT, amount, usd("10"), "Test", Instant.now());
+        new StatementEntry(null, account, EntryType.DEBIT, amount, usd("10"), "Test", Instant.now());
     }
 
     @Test

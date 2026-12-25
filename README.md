@@ -57,7 +57,7 @@ installed but Java. On startup Flyway creates the tables and loads a little demo
 The data is gone when you stop the service.
 
 1. Start it: `./mvnw -pl account-service spring-boot:run` and look for
-   `Successfully applied 4 migrations` in the log.
+   `Successfully applied 5 migrations` in the log.
 2. Open <http://localhost:8081/h2-console> and connect with JDBC URL `jdbc:h2:mem:accounts`, user `sa`, empty
    password.
 3. Try:
@@ -135,6 +135,8 @@ The first one answers:
 | `invalid-request` | 400 | The body, a field, a query parameter or the account number is not valid |
 | `account-not-found`, `customer-not-found` | 404 | No such account or customer |
 | `account-state` | 409 | The account's status or balance does not allow the action |
+| `insufficient-funds` | 409 | The paying account holds less than the transfer amount |
+| `currency-mismatch` | 409 | The amount and both accounts are not all in the same currency |
 | `concurrent-update` | 409 | Another request changed the account at the same moment; load it again and retry |
 | `internal-error` | 500 | Unexpected failure; details are only in the server log |
 
@@ -165,6 +167,7 @@ The third one answers:
   "entries": [
     {
       "id": "eeeeeeee-0001-0000-0000-000000000003",
+      "transactionId": null,
       "bookedAt": "2026-01-20T10:00:00Z",
       "type": "DEBIT",
       "amount": 1200.00,
@@ -188,7 +191,8 @@ The third one answers:
 | `minAmount`, `maxAmount` | Amount limits, both included |
 | `page`, `size` | Page number from 0 (default 0) and entries per page, 1 to 100 (default 20) |
 
-Statements are read-only for now: entries come from the demo data until the ledger (Day 7) writes them.
+Statements are read-only. The demo entries are older than the ledger, so their `transactionId` is null; every transfer
+(Day 7) adds new entries that have one.
 
 ### Look at transfers (Day 6)
 
@@ -219,7 +223,38 @@ stateDiagram-v2
 ```
 
 A transfer needs two different 12-digit account numbers and a positive amount; the description is optional, up to 140
-characters. No balance changes yet: moving the money is the ledger's job (Day 7).
+characters. Moving the money is the job of the ledger in the account-service (Day 7).
+
+### Move money through the ledger (Day 7)
+
+The account-service can now move money between two accounts. With it running:
+
+```bash
+# Move 250 USD from Ada's checking to her savings account: 201 Created
+curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+  -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000002","amount":250,"currency":"USD","description":"Monthly savings"}'
+
+# The newest line of each statement: a DEBIT and a CREDIT with the same transactionId
+curl "localhost:8081/api/v1/accounts/100000000001/statement?size=1"
+curl "localhost:8081/api/v1/accounts/100000000002/statement?size=1"
+
+# Too much money: 409 insufficient-funds. To a frozen account: 409 account-state. Nothing moves.
+curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+  -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000002","amount":99999,"currency":"USD"}'
+curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+  -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000003","amount":10,"currency":"USD"}'
+```
+
+To check the books, run this in the H2 console (see Day 2). Every transaction has two entries that add up to zero:
+
+```sql
+SELECT transaction_id, COUNT(*) AS entries,
+       SUM(CASE type WHEN 'CREDIT' THEN amount ELSE -amount END) AS total
+FROM statement_entry WHERE transaction_id IS NOT NULL GROUP BY transaction_id;
+```
+
+This endpoint is internal: the transfer-service will call it (Day 9). It is not idempotent yet, so sending a request
+twice moves the money twice; idempotency keys come on Day 8.
 
 ### Use a real PostgreSQL
 
@@ -237,6 +272,7 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 | 4 | One error format for the whole API (RFC 9457 Problem Details) with field-level messages, a clean `409` when two updates clash, Mockito unit tests for the service layer and a test that provokes a real update clash |
 | 5 | Account statements: filter by date, type and amount with JPA Specifications, stable paging, validated query parameters, and tests that put entries exactly on the filter limits |
 | 6 | Transfer domain model in the transfer-service: `Transfer` with its statuses, rejection reasons and validation, its own Flyway-managed database whose constraints repeat the key rules, unit tests and repository tests |
+| 7 | Double-entry ledger in the account-service: a transfer changes both balances and writes a matching debit and credit in one database transaction, new `insufficient-funds` and `currency-mismatch` errors, a database check against negative balances, and a test with parallel opposite transfers |
 
 ## Roadmap
 
@@ -252,6 +288,8 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 - **Accounts guard their own balance.** There is no `setBalance`: money moves only through `deposit` and `withdraw`,
   which reject non-positive amounts, other currencies, overdrafts and frozen or closed accounts. An account can only
   close at a zero balance.
+- **Every movement has two sides.** One method creates the debit and the credit from the same amount, so the ledger
+  cannot get out of balance. Balances, transaction and entries are saved together or not at all.
 - **A transfer finishes once.** It goes from `PENDING` to `POSTED` or `REJECTED` and then never changes. The Java code
   and the version check guard this, and the database refuses combinations that make no sense, such as a posted
   transfer with a rejection reason.
@@ -259,6 +297,8 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
   account-service's tables.
 - **Optimistic locking** (`@Version`) on customers, accounts and transfers: two concurrent updates to the same account
   cannot silently overwrite each other; the later one gets a `409` and can be retried.
+- **Accounts are always updated in the same order** (Hibernate's `order_updates`), so two opposite transfers at the same
+  moment cannot deadlock.
 - **One place turns exceptions into HTTP.** Business exceptions know nothing about status codes; `ApiExceptionHandler`
   maps them, so every error looks the same and unexpected ones never leak internals.
 - **Flyway owns the schema.** Hibernate runs with `ddl-auto: validate`, so an entity that drifts from the SQL fails

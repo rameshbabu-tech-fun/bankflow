@@ -190,11 +190,42 @@ The third one answers:
 
 Statements are read-only for now: entries come from the demo data until the ledger (Day 7) writes them.
 
+### Look at transfers (Day 6)
+
+The transfer-service now has its own database with a `transfer` table. There is no REST API for transfers yet (Day 9),
+so look at the demo data and the tests:
+
+1. Run `./mvnw -pl transfer-service spring-boot:run` (after the `install` step above).
+2. Open <http://localhost:8082/h2-console> and connect with JDBC URL `jdbc:h2:mem:transfers`, user `sa`, empty
+   password.
+3. Try:
+   ```sql
+   -- One demo transfer per status
+   SELECT from_account_number, to_account_number, amount, currency, status, rejection_reason FROM transfer;
+
+   -- Refused by the database: a rejected transfer cannot become posted and keep its rejection reason
+   UPDATE transfer SET status = 'POSTED' WHERE status = 'REJECTED';
+   ```
+
+To run only this service's tests: `./mvnw -pl transfer-service -am test`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: request
+    PENDING --> POSTED: post
+    PENDING --> REJECTED: reject, with a reason
+    POSTED --> [*]
+    REJECTED --> [*]
+```
+
+A transfer needs two different 12-digit account numbers and a positive amount; the description is optional, up to 140
+characters. No balance changes yet: moving the money is the ledger's job (Day 7).
+
 ### Use a real PostgreSQL
 
-To use a real PostgreSQL instead, start it with the `postgres` profile
-(`--spring.profiles.active=postgres`, settings `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`). That profile runs only the
-schema migrations, never the demo data.
+To use a real PostgreSQL instead, start a service with the `postgres` profile
+(`--spring.profiles.active=postgres`, settings `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`). Each service has its own
+database: `accounts` and `transfers` by default. The profile runs only the schema migrations, never the demo data.
 
 ## Progress
 
@@ -205,6 +236,7 @@ schema migrations, never the demo data.
 | 3 | Account REST API (open, view, list, freeze, unfreeze, close) with Bean Validation, a transactional service layer, `@WebMvcTest` controller tests and end-to-end API tests |
 | 4 | One error format for the whole API (RFC 9457 Problem Details) with field-level messages, a clean `409` when two updates clash, Mockito unit tests for the service layer and a test that provokes a real update clash |
 | 5 | Account statements: filter by date, type and amount with JPA Specifications, stable paging, validated query parameters, and tests that put entries exactly on the filter limits |
+| 6 | Transfer domain model in the transfer-service: `Transfer` with its statuses, rejection reasons and validation, its own Flyway-managed database whose constraints repeat the key rules, unit tests and repository tests |
 
 ## Roadmap
 
@@ -220,8 +252,13 @@ schema migrations, never the demo data.
 - **Accounts guard their own balance.** There is no `setBalance`: money moves only through `deposit` and `withdraw`,
   which reject non-positive amounts, other currencies, overdrafts and frozen or closed accounts. An account can only
   close at a zero balance.
-- **Optimistic locking** (`@Version`) on customers and accounts: two concurrent updates to the same account cannot
-  silently overwrite each other; the later one gets a `409` and can be retried.
+- **A transfer finishes once.** It goes from `PENDING` to `POSTED` or `REJECTED` and then never changes. The Java code
+  and the version check guard this, and the database refuses combinations that make no sense, such as a posted
+  transfer with a rejection reason.
+- **Each service owns its data.** The transfer-service knows accounts only by number and never reads the
+  account-service's tables.
+- **Optimistic locking** (`@Version`) on customers, accounts and transfers: two concurrent updates to the same account
+  cannot silently overwrite each other; the later one gets a `409` and can be retried.
 - **One place turns exceptions into HTTP.** Business exceptions know nothing about status codes; `ApiExceptionHandler`
   maps them, so every error looks the same and unexpected ones never leak internals.
 - **Flyway owns the schema.** Hibernate runs with `ddl-auto: validate`, so an entity that drifts from the SQL fails

@@ -35,6 +35,10 @@ public class Transfer {
     @Id
     private UUID id;
 
+    /** Chosen by the client, once per transfer. It is unique, so a repeated request cannot become a second transfer. */
+    @Column(name = "idempotency_key", nullable = false, unique = true, updatable = false)
+    private UUID idempotencyKey;
+
     @Column(name = "from_account_number", nullable = false, length = 12, updatable = false)
     private String fromAccountNumber;
 
@@ -71,8 +75,10 @@ public class Transfer {
     /** For JPA only. */
     protected Transfer() {}
 
-    private Transfer(String fromAccountNumber, String toAccountNumber, Money amount, String description) {
+    private Transfer(
+            UUID idempotencyKey, String fromAccountNumber, String toAccountNumber, Money amount, String description) {
         this.id = UUID.randomUUID();
+        this.idempotencyKey = Objects.requireNonNull(idempotencyKey, "idempotencyKey must not be null");
         this.fromAccountNumber = requireAccountNumber(fromAccountNumber, "from");
         this.toAccountNumber = requireAccountNumber(toAccountNumber, "to");
         if (fromAccountNumber.equals(toAccountNumber)) {
@@ -92,11 +98,12 @@ public class Transfer {
     /**
      * Creates a new, pending transfer. No money moves yet.
      *
+     * @param idempotencyKey the client's own id for this request, the same when it retries
      * @param description optional; surrounding spaces are removed and a blank text counts as none
      */
     public static Transfer request(
-            String fromAccountNumber, String toAccountNumber, Money amount, String description) {
-        return new Transfer(fromAccountNumber, toAccountNumber, amount, description);
+            UUID idempotencyKey, String fromAccountNumber, String toAccountNumber, Money amount, String description) {
+        return new Transfer(idempotencyKey, fromAccountNumber, toAccountNumber, amount, description);
     }
 
     /** Marks the transfer as done: the money has moved. */
@@ -140,6 +147,10 @@ public class Transfer {
 
     public UUID getId() {
         return id;
+    }
+
+    public UUID getIdempotencyKey() {
+        return idempotencyKey;
     }
 
     public String getFromAccountNumber() {

@@ -3,6 +3,7 @@ package io.github.rameshbabu.bankflow.account.ledger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -11,7 +12,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.jayway.jsonpath.JsonPath;
 import io.github.rameshbabu.bankflow.common.Money;
 import java.math.BigDecimal;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -61,7 +66,13 @@ class LedgerApiTest {
     }
 
     private ResultActions transfer(String from, String to, String amount, String currency) throws Exception {
+        return transfer(UUID.randomUUID(), from, to, amount, currency);
+    }
+
+    private ResultActions transfer(UUID key, String from, String to, String amount, String currency)
+            throws Exception {
         return mockMvc.perform(post("/api/v1/ledger/transfers")
+                .header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                         {"fromAccountNumber": "%s", "toAccountNumber": "%s", "amount": %s, "currency": "%s"}
@@ -136,7 +147,10 @@ class LedgerApiTest {
 
     @Test
     void listsEveryMissingField() throws Exception {
-        mockMvc.perform(post("/api/v1/ledger/transfers").contentType(MediaType.APPLICATION_JSON).content("{}"))
+        mockMvc.perform(post("/api/v1/ledger/transfers")
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors[*].field")
                         .value(contains("amount", "currency", "fromAccountNumber", "toAccountNumber")));
@@ -149,6 +163,111 @@ class LedgerApiTest {
                         .param(A)
                         .update())
                 .withMessageContaining("ck_account_balance");
+    }
+
+    private static String bodyOf(ResultActions result) throws Exception {
+        return result.andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+    }
+
+    @Test
+    void theSameRequestAgainGetsTheSameAnswerAndMovesNothingMore() throws Exception {
+        UUID key = UUID.randomUUID();
+
+        // The whole balance: judged as a new transfer, the repeat would be refused.
+        String first = bodyOf(transfer(key, A, B, "100", "USD"));
+        String again = bodyOf(transfer(key, A, B, "100.00", "USD"));
+
+        assertThat(again).isEqualTo(first);
+        assertThat(balance(A)).isEqualByComparingTo("0");
+        assertThat(balance(B)).isEqualByComparingTo("150");
+        assertThat(count("ledger_transaction")).isEqualTo(1);
+        assertThat(count("statement_entry")).isEqualTo(2);
+    }
+
+    @Test
+    void theSameTransferWithANewKeyIsANewTransfer() throws Exception {
+        transfer(A, B, "10", "USD").andExpect(status().isCreated());
+        transfer(A, B, "10", "USD").andExpect(status().isCreated());
+
+        assertThat(balance(A)).isEqualByComparingTo("80");
+        assertThat(count("ledger_transaction")).isEqualTo(2);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "100000000001, 100000000002, 11, USD, null",
+        "100000000002, 100000000001, 10, USD, null",
+        "100000000001, 100000000003, 10, USD, null",
+        "100000000001, 100000000002, 10, EUR, null",
+        "100000000001, 100000000002, 10, USD, '\"Rent\"'"
+    })
+    void aKeyCannotBeReusedForADifferentTransfer(
+            String from, String to, String amount, String currency, String description) throws Exception {
+        UUID key = UUID.randomUUID();
+        transfer(key, A, B, "10", "USD").andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/v1/ledger/transfers")
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fromAccountNumber": "%s", "toAccountNumber": "%s", "amount": %s, "currency": "%s",
+                                 "description": %s}
+                                """.formatted(from, to, amount, currency, description)))
+                .andExpect(status().is(422))
+                .andExpect(jsonPath("$.type").value("urn:bankflow:problem:idempotency-key-reused"));
+
+        assertThat(balance(A)).isEqualByComparingTo("90");
+        assertThat(count("ledger_transaction")).isEqualTo(1);
+    }
+
+    @Test
+    void aRefusedTransferDoesNotUseUpItsKey() throws Exception {
+        UUID key = UUID.randomUUID();
+        transfer(key, A, B, "120", "USD").andExpect(status().isConflict());
+
+        jdbc.sql("update account set balance = 200 where account_number = ?").param(A).update();
+
+        transfer(key, A, B, "120", "USD").andExpect(status().isCreated());
+        assertThat(balance(A)).isEqualByComparingTo("80");
+    }
+
+    @Test
+    void theKeyIsRequiredAndMustBeAUuid() throws Exception {
+        String body = """
+                {"fromAccountNumber": "%s", "toAccountNumber": "%s", "amount": 10, "currency": "USD"}
+                """.formatted(A, B);
+
+        mockMvc.perform(post("/api/v1/ledger/transfers").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(containsString("Idempotency-Key")));
+        mockMvc.perform(post("/api/v1/ledger/transfers")
+                        .header("Idempotency-Key", "not-a-uuid")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(containsString("Idempotency-Key")));
+
+        assertNothingMoved();
+    }
+
+    /** An impatient client: the same request many times at once. */
+    @Test
+    void parallelCopiesOfOneRequestMoveTheMoneyOnce() throws Exception {
+        UUID key = UUID.randomUUID();
+        LedgerTransferRequest request = new LedgerTransferRequest(A, B, new BigDecimal("100"), Money.USD, null);
+        Callable<LedgerTransferResponse> send = () -> service.transfer(key, request);
+
+        Set<LedgerTransferResponse> answers = new HashSet<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+            for (Future<LedgerTransferResponse> done : pool.invokeAll(Collections.nCopies(8, send))) {
+                answers.add(done.get());
+            }
+        }
+
+        assertThat(answers).hasSize(1);
+        assertThat(balance(A)).isEqualByComparingTo("0");
+        assertThat(balance(B)).isEqualByComparingTo("150");
+        assertThat(count("ledger_transaction")).isEqualTo(1);
     }
 
     /** Opposite transfers at the same time: the typical way to lose money or to deadlock. */
@@ -178,7 +297,7 @@ class LedgerApiTest {
                 .isEqualTo(4L * perDirection);
     }
 
-    /** Repeats a transfer, trying again whenever the other direction got in first. */
+    /** Repeats a transfer. Under this much load the service's own retries can run out, so it tries again too. */
     private Callable<Void> repeat(int times, String from, String to, String amount) {
         LedgerTransferRequest request =
                 new LedgerTransferRequest(from, to, new BigDecimal(amount), Money.USD, null);
@@ -186,7 +305,7 @@ class LedgerApiTest {
             int done = 0;
             while (done < times) {
                 try {
-                    service.transfer(request);
+                    service.transfer(UUID.randomUUID(), request);
                     done++;
                 } catch (OptimisticLockingFailureException clash) {
                     Thread.onSpinWait();

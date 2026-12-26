@@ -1,6 +1,10 @@
 package io.github.rameshbabu.bankflow.account.ledger;
 
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 
-public interface LedgerTransactionRepository extends JpaRepository<LedgerTransaction, UUID> {}
+public interface LedgerTransactionRepository extends JpaRepository<LedgerTransaction, UUID> {
+
+    Optional<LedgerTransaction> findByIdempotencyKey(UUID idempotencyKey);
+}

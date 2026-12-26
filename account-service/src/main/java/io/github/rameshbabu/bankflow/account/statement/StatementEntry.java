@@ -97,6 +97,10 @@ public class StatementEntry {
         return transactionId;
     }
 
+    public Account getAccount() {
+        return account;
+    }
+
     public EntryType getType() {
         return type;
     }

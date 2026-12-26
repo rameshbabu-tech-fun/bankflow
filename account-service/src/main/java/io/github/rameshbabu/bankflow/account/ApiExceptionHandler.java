@@ -4,6 +4,7 @@ import io.github.rameshbabu.bankflow.account.account.AccountNotFoundException;
 import io.github.rameshbabu.bankflow.account.account.AccountStateException;
 import io.github.rameshbabu.bankflow.account.account.InsufficientFundsException;
 import io.github.rameshbabu.bankflow.account.customer.CustomerNotFoundException;
+import io.github.rameshbabu.bankflow.account.ledger.IdempotencyKeyReusedException;
 import io.github.rameshbabu.bankflow.common.CurrencyMismatchException;
 import java.net.URI;
 import java.util.Arrays;
@@ -67,6 +68,16 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler
     ProblemDetail currencyMismatch(CurrencyMismatchException ex) {
         return problem(HttpStatus.CONFLICT, "currency-mismatch", "Currency mismatch", ex.getMessage());
+    }
+
+    /** 422, not 409: sending the same request again can never succeed; the caller must choose a new key. */
+    @ExceptionHandler
+    ProblemDetail idempotencyKeyReused(IdempotencyKeyReusedException ex) {
+        return problem(
+                HttpStatus.UNPROCESSABLE_CONTENT,
+                "idempotency-key-reused",
+                "Idempotency key reused",
+                ex.getMessage());
     }
 
     /** Two requests changed the same row; {@code @Version} let the first one win. Nothing was saved. */

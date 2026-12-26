@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import io.github.rameshbabu.bankflow.transfer.RepositoryTest;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -26,8 +27,12 @@ class TransferRepositoryTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    private static Transfer newTransfer(UUID idempotencyKey) {
+        return Transfer.request(idempotencyKey, "100000000001", "100000000002", usd("1234.56"), "Rent");
+    }
+
     private Transfer savePending() {
-        Transfer transfer = Transfer.request("100000000001", "100000000002", usd("1234.56"), "Rent");
+        Transfer transfer = newTransfer(UUID.randomUUID());
         transfers.saveAndFlush(transfer);
         em.clear();
         return transfers.findById(transfer.getId()).orElseThrow();
@@ -43,6 +48,23 @@ class TransferRepositoryTest {
         assertThat(loaded.getDescription()).isEqualTo("Rent");
         assertThat(loaded.getStatus()).isEqualTo(TransferStatus.PENDING);
         assertThat(loaded.getCompletedAt()).isNull();
+    }
+
+    @Test
+    void findsATransferByItsIdempotencyKey() {
+        Transfer saved = savePending();
+
+        assertThat(transfers.findByIdempotencyKey(saved.getIdempotencyKey())).contains(saved);
+        assertThat(transfers.findByIdempotencyKey(UUID.randomUUID())).isEmpty();
+    }
+
+    @Test
+    void anIdempotencyKeyCannotBeUsedForTwoTransfers() {
+        UUID key = savePending().getIdempotencyKey();
+
+        assertThatExceptionOfType(DataIntegrityViolationException.class)
+                .isThrownBy(() -> transfers.saveAndFlush(newTransfer(key)))
+                .withMessageContaining("uk_transfer_idempotency_key");
     }
 
     @Test

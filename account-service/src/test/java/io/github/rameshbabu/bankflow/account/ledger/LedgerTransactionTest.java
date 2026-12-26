@@ -18,6 +18,7 @@ import io.github.rameshbabu.bankflow.common.Money;
 import java.time.Instant;
 import java.util.Currency;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 /** The double-entry rules, without Spring or a database. */
@@ -29,7 +30,7 @@ class LedgerTransactionTest {
     private final Customer ada = new Customer("Ada", "Lovelace", "ada@example.com");
     private final Account from = Account.open("100000000001", ada, AccountType.CHECKING, Money.USD);
     private final Account to = Account.open("100000000002", ada, AccountType.SAVINGS, Money.USD);
-    private final LedgerTransaction transaction = new LedgerTransaction(null, NOW);
+    private final LedgerTransaction transaction = new LedgerTransaction(UUID.randomUUID(), null, NOW);
 
     LedgerTransactionTest() {
         from.deposit(usd("100"));
@@ -68,8 +69,8 @@ class LedgerTransactionTest {
         assertThat(transaction.move(from, to, usd("1")))
                 .extracting(StatementEntry::getDescription)
                 .containsExactly("Transfer to 100000000002", "Transfer from 100000000001");
-        assertThat(new LedgerTransaction("  ", NOW).getDescription()).isNull();
-        assertThat(new LedgerTransaction(" Rent ", NOW).move(from, to, usd("1")))
+        assertThat(new LedgerTransaction(UUID.randomUUID(), "  ", NOW).getDescription()).isNull();
+        assertThat(new LedgerTransaction(UUID.randomUUID(), " Rent ", NOW).move(from, to, usd("1")))
                 .extracting(StatementEntry::getDescription)
                 .containsOnly("Rent");
     }

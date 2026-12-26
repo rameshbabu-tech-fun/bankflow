@@ -57,7 +57,7 @@ installed but Java. On startup Flyway creates the tables and loads a little demo
 The data is gone when you stop the service.
 
 1. Start it: `./mvnw -pl account-service spring-boot:run` and look for
-   `Successfully applied 5 migrations` in the log.
+   `Successfully applied 6 migrations` in the log.
 2. Open <http://localhost:8081/h2-console> and connect with JDBC URL `jdbc:h2:mem:accounts`, user `sa`, empty
    password.
 3. Try:
@@ -138,6 +138,7 @@ The first one answers:
 | `insufficient-funds` | 409 | The paying account holds less than the transfer amount |
 | `currency-mismatch` | 409 | The amount and both accounts are not all in the same currency |
 | `concurrent-update` | 409 | Another request changed the account at the same moment; load it again and retry |
+| `idempotency-key-reused` | 422 | The `Idempotency-Key` already belongs to a different transfer (Day 8) |
 | `internal-error` | 500 | Unexpected failure; details are only in the server log |
 
 Errors that Spring itself detects, such as an unsupported method, have the same shape without a bankflow `type`.
@@ -232,6 +233,7 @@ The account-service can now move money between two accounts. With it running:
 ```bash
 # Move 250 USD from Ada's checking to her savings account: 201 Created
 curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000002","amount":250,"currency":"USD","description":"Monthly savings"}'
 
 # The newest line of each statement: a DEBIT and a CREDIT with the same transactionId
@@ -240,8 +242,10 @@ curl "localhost:8081/api/v1/accounts/100000000002/statement?size=1"
 
 # Too much money: 409 insufficient-funds. To a frozen account: 409 account-state. Nothing moves.
 curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000002","amount":99999,"currency":"USD"}'
 curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000003","amount":10,"currency":"USD"}'
 ```
 
@@ -253,8 +257,45 @@ SELECT transaction_id, COUNT(*) AS entries,
 FROM statement_entry WHERE transaction_id IS NOT NULL GROUP BY transaction_id;
 ```
 
-This endpoint is internal: the transfer-service will call it (Day 9). It is not idempotent yet, so sending a request
-twice moves the money twice; idempotency keys come on Day 8.
+This endpoint is internal: the transfer-service will call it (Day 9). Every request needs an `Idempotency-Key`, see
+Day 8.
+
+### Send the same transfer twice (Day 8)
+
+When a request times out, the caller cannot know whether the money moved. So it chooses a UUID per transfer and sends
+it as `Idempotency-Key`; repeating the request with the same key is always safe. With the account-service running:
+
+```bash
+KEY=$(uuidgen)
+
+# Run this one twice: both answers have the same transactionId, and 25 USD moves only once
+curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $KEY" \
+  -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000002","amount":25,"currency":"USD"}'
+curl localhost:8081/api/v1/accounts/100000000001
+
+# The same key for another amount: 422 idempotency-key-reused
+curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $KEY" \
+  -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000002","amount":30,"currency":"USD"}'
+```
+
+| Request | Answer |
+|---|---|
+| New key | `201`, the money moves |
+| Same key, same transfer | `201` with the first answer again, nothing moves |
+| Same key, different transfer | `422 idempotency-key-reused` |
+| Same key after a refusal, such as `insufficient-funds` | Tried again, because a refused transfer does not use up its key |
+| No key, or not a UUID | `400` |
+
+Transfers that clash with another update are now tried again automatically, up to 4 times; only then does the caller get
+`409 concurrent-update`. To see clashes forced at an exact moment, read and run `LedgerClashTest`:
+
+```bash
+./mvnw -pl account-service -am test -Dtest=LedgerClashTest -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+In the transfer-service each transfer now also stores a unique idempotency key, ready for its REST API (Day 9).
 
 ### Use a real PostgreSQL
 
@@ -273,6 +314,7 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 | 5 | Account statements: filter by date, type and amount with JPA Specifications, stable paging, validated query parameters, and tests that put entries exactly on the filter limits |
 | 6 | Transfer domain model in the transfer-service: `Transfer` with its statuses, rejection reasons and validation, its own Flyway-managed database whose constraints repeat the key rules, unit tests and repository tests |
 | 7 | Double-entry ledger in the account-service: a transfer changes both balances and writes a matching debit and credit in one database transaction, new `insufficient-funds` and `currency-mismatch` errors, a database check against negative balances, and a test with parallel opposite transfers |
+| 8 | Idempotency keys: a repeated ledger request returns the first answer and moves the money once, backed by a unique constraint; automatic retry when transfers clash (`@Retryable` around `@Transactional`); a unique key on every `Transfer`; tests that force both kinds of clash |
 
 ## Roadmap
 
@@ -296,7 +338,10 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 - **Each service owns its data.** The transfer-service knows accounts only by number and never reads the
   account-service's tables.
 - **Optimistic locking** (`@Version`) on customers, accounts and transfers: two concurrent updates to the same account
-  cannot silently overwrite each other; the later one gets a `409` and can be retried.
+  cannot silently overwrite each other. The later one fails; ledger transfers are then retried in a new database
+  transaction, other updates get a `409`.
+- **The database decides who was first.** Looking up an idempotency key is not enough when two copies of a request run
+  at once: both could find nothing. The unique constraint lets one win, and the other returns the winner's answer.
 - **Accounts are always updated in the same order** (Hibernate's `order_updates`), so two opposite transfers at the same
   moment cannot deadlock.
 - **One place turns exceptions into HTTP.** Business exceptions know nothing about status codes; `ApiExceptionHandler`

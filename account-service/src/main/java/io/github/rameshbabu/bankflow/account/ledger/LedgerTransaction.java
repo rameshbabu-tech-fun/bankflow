@@ -33,6 +33,10 @@ public class LedgerTransaction {
     @Id
     private UUID id;
 
+    /** Chosen by the caller. It is unique, so the database itself refuses to book the same request twice. */
+    @Column(name = "idempotency_key", nullable = false, unique = true)
+    private UUID idempotencyKey;
+
     @Column(name = "description", length = MAX_DESCRIPTION_LENGTH)
     private String description;
 
@@ -43,9 +47,10 @@ public class LedgerTransaction {
     protected LedgerTransaction() {}
 
     /** @param description optional; a blank text counts as none */
-    LedgerTransaction(String description, Instant bookedAt) {
+    LedgerTransaction(UUID idempotencyKey, String description, Instant bookedAt) {
         this.id = UUID.randomUUID();
-        this.description = description == null || description.isBlank() ? null : description.strip();
+        this.idempotencyKey = Objects.requireNonNull(idempotencyKey, "idempotencyKey must not be null");
+        this.description = normalizeDescription(description);
         this.bookedAt = Objects.requireNonNull(bookedAt, "bookedAt must not be null");
     }
 
@@ -68,6 +73,22 @@ public class LedgerTransaction {
                 entry(to, EntryType.CREDIT, amount, "Transfer from " + from.getAccountNumber()));
     }
 
+    /**
+     * Whether a request asks for exactly what this transaction did.
+     *
+     * @param bothSides the saved entries of this transaction
+     */
+    boolean matches(List<StatementEntry> bothSides, Account from, Account to, Money amount, String description) {
+        return Objects.equals(this.description, normalizeDescription(description))
+                && bothSides.stream()
+                        .allMatch(entry -> entry.getAccount().equals(entry.getType() == EntryType.DEBIT ? from : to)
+                                && entry.getAmount().equals(amount));
+    }
+
+    private static String normalizeDescription(String description) {
+        return description == null || description.isBlank() ? null : description.strip();
+    }
+
     private StatementEntry entry(Account account, EntryType type, Money amount, String defaultDescription) {
         return new StatementEntry(
                 id,
@@ -87,6 +108,10 @@ public class LedgerTransaction {
 
     public UUID getId() {
         return id;
+    }
+
+    public UUID getIdempotencyKey() {
+        return idempotencyKey;
     }
 
     /** The customer's own note, or null when there is none. */

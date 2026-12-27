@@ -1,5 +1,6 @@
 package io.github.rameshbabu.bankflow.account.account;
 
+import io.github.rameshbabu.bankflow.web.SpendableCurrency;
 import jakarta.validation.constraints.NotNull;
 import java.util.Currency;
 import java.util.UUID;

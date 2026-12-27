@@ -18,6 +18,7 @@ flowchart LR
     client([Client]) --> gw[api-gateway<br/>:8080]
     gw --> acc[account-service<br/>:8081]
     gw --> trf[transfer-service<br/>:8082]
+    trf -- move money --> acc
     acc --- accdb[(PostgreSQL)]
     trf --- trfdb[(PostgreSQL)]
     trf -- transfer posted --> kafka{{Kafka}}
@@ -28,6 +29,7 @@ flowchart LR
 | Module | Responsibility |
 |---|---|
 | `common` | Shared domain types, such as `Money` (currency-safe amounts) |
+| `common-web` | Shared by the REST services: the error format and request validation |
 | `account-service` | Customers, accounts, balances and the ledger |
 | `transfer-service` | Transfers with idempotency keys, optimistic locking and daily limits |
 | `notification-service` | Consumes transfer events and notifies customers |
@@ -45,7 +47,7 @@ You need **Java 25**. The Maven wrapper downloads Maven for you.
 
 ```bash
 ./mvnw verify                                     # build everything and run all tests
-./mvnw install -DskipTests                        # once, so services can find the shared `common` module
+./mvnw install -DskipTests                        # once, so services can find the shared modules
 ./mvnw -pl account-service spring-boot:run        # start one service
 curl localhost:8081/actuator/health               # {"status":"UP"}
 ```
@@ -197,8 +199,8 @@ Statements are read-only. The demo entries are older than the ledger, so their `
 
 ### Look at transfers (Day 6)
 
-The transfer-service now has its own database with a `transfer` table. There is no REST API for transfers yet (Day 9),
-so look at the demo data and the tests:
+The transfer-service now has its own database with a `transfer` table. The REST API came on Day 9;
+this section looks at the demo data and the tests:
 
 1. Run `./mvnw -pl transfer-service spring-boot:run` (after the `install` step above).
 2. Open <http://localhost:8082/h2-console> and connect with JDBC URL `jdbc:h2:mem:transfers`, user `sa`, empty
@@ -257,7 +259,7 @@ SELECT transaction_id, COUNT(*) AS entries,
 FROM statement_entry WHERE transaction_id IS NOT NULL GROUP BY transaction_id;
 ```
 
-This endpoint is internal: the transfer-service will call it (Day 9). Every request needs an `Idempotency-Key`, see
+This endpoint is internal: the transfer-service calls it (Day 9). Every request needs an `Idempotency-Key`, see
 Day 8.
 
 ### Send the same transfer twice (Day 8)
@@ -295,7 +297,73 @@ Transfers that clash with another update are now tried again automatically, up t
 ./mvnw -pl account-service -am test -Dtest=LedgerClashTest -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-In the transfer-service each transfer now also stores a unique idempotency key, ready for its REST API (Day 9).
+In the transfer-service each transfer also stores a unique idempotency key, which its REST API uses (Day 9).
+
+### Make a transfer (Day 9)
+
+Customers send transfers to the transfer-service, which checks the daily limit and then asks the ledger in the
+account-service to move the money. Start **both** services, each in its own terminal (after the `install` step above):
+
+```bash
+./mvnw -pl account-service spring-boot:run
+./mvnw -pl transfer-service spring-boot:run
+```
+
+In a third terminal:
+
+```bash
+# 1500 USD from savings to checking: 201 Created, "status": "POSTED"
+curl -i -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":1500,"currency":"USD","description":"Holiday"}'
+
+# Look it up again: use the path from the Location header
+curl localhost:8082/api/v1/transfers/<id>
+
+# Another 600 would pass the daily limit of 2000: "status": "REJECTED", "rejectionReason": "DAILY_LIMIT_EXCEEDED"
+curl -i -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":600,"currency":"USD"}'
+
+# To a frozen account: "rejectionReason": "ACCOUNT_NOT_ACTIVE"
+curl -i -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000003","amount":10,"currency":"USD"}'
+```
+
+A refused transfer is saved too, so it is also a `201`: read `status` to know whether the money moved. Its key is used
+up; to try again, for example after a deposit, send a new key.
+
+**See it survive an outage.** Stop the account-service (Ctrl+C) and send a transfer with a key you keep:
+
+```bash
+KEY=$(uuidgen)
+curl -i -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $KEY" \
+  -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":100,"currency":"USD"}'
+```
+
+The answer is `503 ledger-unavailable`. Start the account-service again, wait 10 seconds and repeat the same `curl`: the
+same transfer is now `POSTED`. (The demo data starts fresh, so the earlier 1500 are back in the savings account.)
+
+| Method and path | What it does |
+|---|---|
+| `POST /api/v1/transfers` | Make a transfer; needs an `Idempotency-Key` header with a UUID |
+| `GET /api/v1/transfers/{id}` | Show one transfer and its status |
+
+Errors have the same format as in the account-service (Day 4), with these types:
+
+| `type` (after `urn:bankflow:problem:`) | Status | Meaning |
+|---|---|---|
+| `invalid-request` | 400 | A field is missing or not valid; nothing was saved |
+| `transfer-not-found` | 404 | No such transfer |
+| `transfer-in-progress` | 409 | An earlier copy of this request may still be running; send it again after `Retry-After` seconds |
+| `concurrent-update` | 409 | Too many clashing requests at once; send the same request again |
+| `idempotency-key-reused` | 422 | The key already belongs to a different transfer |
+| `ledger-unavailable` | 503 | Saved but not finished; send the same request again after `Retry-After` seconds |
+
+The limits are in the transfer-service's `application.yml` (`bankflow.transfers.daily-limits`): per paying account,
+currency and UTC day. A currency that is not listed cannot be sent.
 
 ### Use a real PostgreSQL
 
@@ -315,6 +383,7 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 | 6 | Transfer domain model in the transfer-service: `Transfer` with its statuses, rejection reasons and validation, its own Flyway-managed database whose constraints repeat the key rules, unit tests and repository tests |
 | 7 | Double-entry ledger in the account-service: a transfer changes both balances and writes a matching debit and credit in one database transaction, new `insufficient-funds` and `currency-mismatch` errors, a database check against negative balances, and a test with parallel opposite transfers |
 | 8 | Idempotency keys: a repeated ledger request returns the first answer and moves the money once, backed by a unique constraint; automatic retry when transfers clash (`@Retryable` around `@Transactional`); a unique key on every `Transfer`; tests that force both kinds of clash |
+| 9 | Transfer REST API: the transfer-service calls the ledger over HTTP with timeouts, stores every outcome and finishes an interrupted transfer when the request is repeated; daily limits that parallel transfers cannot get around; the error format moved to a shared `common-web` module |
 
 ## Roadmap
 
@@ -344,8 +413,15 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
   at once: both could find nothing. The unique constraint lets one win, and the other returns the winner's answer.
 - **Accounts are always updated in the same order** (Hibernate's `order_updates`), so two opposite transfers at the same
   moment cannot deadlock.
-- **One place turns exceptions into HTTP.** Business exceptions know nothing about status codes; `ApiExceptionHandler`
-  maps them, so every error looks the same and unexpected ones never leak internals.
+- **Save first, then call.** A transfer is committed as `PENDING` before the ledger is called, and no database
+  transaction stays open during the call. After a crash or timeout the request can be repeated: the ledger knows the
+  transfer's id as its key, so the money moves once.
+- **One attempt at a time.** A repeated request may ask the ledger again only when the previous attempt must be over.
+  Otherwise one copy could hear "insufficient funds" while another, after a deposit, moves the money.
+- **The daily limit is checked under a lock** on the paying account's row, so parallel transfers cannot each see room for
+  themselves. Pending transfers count, because their money may still move.
+- **One place turns exceptions into HTTP.** Business exceptions know nothing about status codes; each service's
+  `ApiExceptionHandler` maps them, so every error looks the same and unexpected ones never leak internals.
 - **Flyway owns the schema.** Hibernate runs with `ddl-auto: validate`, so an entity that drifts from the SQL fails
   at startup and in the tests. Balances are `NUMERIC(19,4)`, never floating point.
 - **Filters are small, combinable Specifications.** Each optional filter is one condition, so there is no repository

@@ -1,4 +1,4 @@
-package io.github.rameshbabu.bankflow.account.account;
+package io.github.rameshbabu.bankflow.web;
 
 import jakarta.validation.Constraint;
 import jakarta.validation.ConstraintValidator;

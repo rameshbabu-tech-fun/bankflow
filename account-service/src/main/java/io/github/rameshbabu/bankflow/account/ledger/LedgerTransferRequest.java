@@ -1,7 +1,7 @@
 package io.github.rameshbabu.bankflow.account.ledger;
 
-import io.github.rameshbabu.bankflow.account.account.SpendableCurrency;
 import io.github.rameshbabu.bankflow.common.Money;
+import io.github.rameshbabu.bankflow.web.SpendableCurrency;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;

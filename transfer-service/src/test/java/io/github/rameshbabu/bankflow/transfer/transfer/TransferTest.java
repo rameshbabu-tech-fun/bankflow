@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 
+import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -152,5 +153,34 @@ class TransferTest {
                 .isThrownBy(() -> transfer.reject(RejectionReason.INSUFFICIENT_FUNDS));
         assertThat(transfer.getStatus()).isEqualTo(TransferStatus.REJECTED);
         assertThat(transfer.getRejectionReason()).isEqualTo(RejectionReason.ACCOUNT_NOT_FOUND);
+    }
+
+    @Test
+    void onlyOneAttemptRunsAtATime() {
+        Transfer transfer = newTransfer();
+        Instant start = Instant.parse("2026-12-27T10:00:00Z");
+
+        assertThat(transfer.startAttempt(start)).isTrue();
+        assertThat(transfer.startAttempt(start.plus(Transfer.ATTEMPT_WINDOW).minusMillis(1))).isFalse();
+        assertThat(transfer.startAttempt(start.plus(Transfer.ATTEMPT_WINDOW))).isTrue();
+    }
+
+    @Test
+    void aFinishedTransferCannotBeAttempted() {
+        Transfer transfer = newTransfer();
+        transfer.post();
+
+        assertThatExceptionOfType(TransferStateException.class)
+                .isThrownBy(() -> transfer.startAttempt(Instant.now()));
+    }
+
+    @Test
+    void matchesOnlyTheSameRequest() {
+        Transfer transfer = newTransfer();
+
+        assertThat(transfer.matches(FROM, TO, usd("25.5"), " Rent ")).isTrue();
+        assertThat(transfer.matches(TO, FROM, usd("25.50"), "Rent")).isFalse();
+        assertThat(transfer.matches(FROM, TO, usd("25.51"), "Rent")).isFalse();
+        assertThat(transfer.matches(FROM, TO, usd("25.50"), null)).isFalse();
     }
 }

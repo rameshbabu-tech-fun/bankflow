@@ -24,9 +24,22 @@ spring:
   h2:
     console:
       enabled: true # browse the tables at http://localhost:8082/h2-console
+  http:
+    clients: # for calls to the ledger; together shorter than Transfer.ATTEMPT_WINDOW (10 s)
+      connect-timeout: 2s
+      read-timeout: 5s
 
 server:
   port: 8082
+
+bankflow:
+  ledger:
+    url: ${LEDGER_URL:http://localhost:8081} # the account-service
+  transfers:
+    daily-limits: # per paying account and UTC day; a currency that is not listed cannot be sent
+      USD: 2000
+      EUR: 2000
+      GBP: 1500
 
 management:
   endpoints:

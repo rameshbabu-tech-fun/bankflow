@@ -9,7 +9,9 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Currency;
 import java.util.Objects;
 import java.util.UUID;
@@ -29,6 +31,12 @@ import java.util.regex.Pattern;
 public class Transfer {
 
     public static final int MAX_DESCRIPTION_LENGTH = 140;
+
+    /**
+     * How long one attempt to move the money may take before another may start. It must be longer than the
+     * connect and read timeouts of the ledger call together.
+     */
+    public static final Duration ATTEMPT_WINDOW = Duration.ofSeconds(10);
 
     private static final Pattern ACCOUNT_NUMBER = Pattern.compile("\\d{12}");
 
@@ -68,6 +76,9 @@ public class Transfer {
     @Column(name = "completed_at")
     private Instant completedAt;
 
+    @Column(name = "last_attempt_at")
+    private Instant lastAttemptAt;
+
     @Version
     @Column(name = "version", nullable = false)
     private long version;
@@ -92,7 +103,7 @@ public class Transfer {
         this.currency = amount.currency();
         this.description = normalizeDescription(description);
         this.status = TransferStatus.PENDING;
-        this.createdAt = Instant.now();
+        this.createdAt = now();
     }
 
     /**
@@ -104,6 +115,32 @@ public class Transfer {
     public static Transfer request(
             UUID idempotencyKey, String fromAccountNumber, String toAccountNumber, Money amount, String description) {
         return new Transfer(idempotencyKey, fromAccountNumber, toAccountNumber, amount, description);
+    }
+
+    /**
+     * Claims the right to ask the ledger to move the money. Only one attempt runs at a time. Otherwise one
+     * could be told "insufficient funds" while another, just after a deposit, moves the money, and the
+     * transfer would end as REJECTED although it was paid.
+     *
+     * @return false if an earlier attempt may still be running
+     */
+    boolean startAttempt(Instant now) {
+        if (status != TransferStatus.PENDING) {
+            throw new TransferStateException("Cannot process transfer %s because it is %s".formatted(id, status));
+        }
+        if (lastAttemptAt != null && now.isBefore(lastAttemptAt.plus(ATTEMPT_WINDOW))) {
+            return false;
+        }
+        lastAttemptAt = now.truncatedTo(ChronoUnit.MICROS);
+        return true;
+    }
+
+    /** Whether a request asks for exactly this transfer. */
+    boolean matches(String fromAccountNumber, String toAccountNumber, Money amount, String description) {
+        return this.fromAccountNumber.equals(fromAccountNumber)
+                && this.toAccountNumber.equals(toAccountNumber)
+                && getAmount().equals(amount)
+                && Objects.equals(this.description, normalizeDescription(description));
     }
 
     /** Marks the transfer as done: the money has moved. */
@@ -123,7 +160,12 @@ public class Transfer {
             throw new TransferStateException("Cannot %s transfer %s because it is %s".formatted(action, id, status));
         }
         status = finalStatus;
-        completedAt = Instant.now();
+        completedAt = now();
+    }
+
+    /** The database keeps microseconds; cutting the rest off here makes a repeated answer identical. */
+    private static Instant now() {
+        return Instant.now().truncatedTo(ChronoUnit.MICROS);
     }
 
     private static String requireAccountNumber(String number, String side) {

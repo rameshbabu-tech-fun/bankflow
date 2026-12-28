@@ -46,7 +46,8 @@ OpenTelemetry · Docker · Kubernetes · GitHub Actions
 You need **Java 25**. The Maven wrapper downloads Maven for you.
 
 ```bash
-./mvnw verify                                     # build everything and run all tests
+./mvnw test                                       # the fast tests; needs only Java
+./mvnw verify                                     # all tests; with Docker running, also those on PostgreSQL (Day 10)
 ./mvnw install -DskipTests                        # once, so services can find the shared modules
 ./mvnw -pl account-service spring-boot:run        # start one service
 curl localhost:8081/actuator/health               # {"status":"UP"}
@@ -365,9 +366,34 @@ Errors have the same format as in the account-service (Day 4), with these types:
 The limits are in the transfer-service's `application.yml` (`bankflow.transfers.daily-limits`): per paying account,
 currency and UTC day. A currency that is not listed cannot be sent.
 
-### Use a real PostgreSQL
+### Run the tests on a real PostgreSQL (Day 10)
 
-To use a real PostgreSQL instead, start a service with the `postgres` profile
+H2 only imitates PostgreSQL. So the repository, API and ledger tests now run twice: on H2, and on a real PostgreSQL 18 that
+[Testcontainers](https://testcontainers.com) starts in Docker and removes afterwards. Start Docker, then:
+
+```bash
+./mvnw verify
+
+# Only the ledger tests on PostgreSQL, including the parallel transfers
+./mvnw -pl account-service -am verify -Dtest=LedgerApiTest -Dit.test=LedgerApiPostgresIT \
+  -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false
+```
+
+The first run downloads the PostgreSQL image. While the tests run, `docker ps` in another terminal shows the containers.
+
+| Command | Without Docker | With Docker |
+|---|---|---|
+| `./mvnw test` | H2 tests | H2 tests |
+| `./mvnw verify` | H2 tests; the PostgreSQL tests are reported as skipped | H2 and PostgreSQL tests |
+
+On GitHub Actions the PostgreSQL tests always run: there, a missing Docker fails the build instead of skipping them.
+
+The first run on PostgreSQL found a test that passed on H2 only by luck. It broke two database rules with one update and
+expected a certain one to be reported, but PostgreSQL reports the other one first. Now each case breaks one rule.
+
+### Run a service on your own PostgreSQL
+
+To use a PostgreSQL server instead of H2, start a service with the `postgres` profile
 (`--spring.profiles.active=postgres`, settings `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`). Each service has its own
 database: `accounts` and `transfers` by default. The profile runs only the schema migrations, never the demo data.
 
@@ -384,11 +410,12 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 | 7 | Double-entry ledger in the account-service: a transfer changes both balances and writes a matching debit and credit in one database transaction, new `insufficient-funds` and `currency-mismatch` errors, a database check against negative balances, and a test with parallel opposite transfers |
 | 8 | Idempotency keys: a repeated ledger request returns the first answer and moves the money once, backed by a unique constraint; automatic retry when transfers clash (`@Retryable` around `@Transactional`); a unique key on every `Transfer`; tests that force both kinds of clash |
 | 9 | Transfer REST API: the transfer-service calls the ledger over HTTP with timeouts, stores every outcome and finishes an interrupted transfer when the request is repeated; daily limits that parallel transfers cannot get around; the error format moved to a shared `common-web` module |
+| 10 | Integration tests on a real PostgreSQL with Testcontainers: the repository, API, ledger and clash tests run on both H2 and PostgreSQL, a start-up test covers the `postgres` profile, and the build still works without Docker |
 
 ## Roadmap
 
 - [x] Week 1: project foundation and the account service (Days 1 to 5)
-- [ ] Week 2: transfers, double-entry ledger, idempotency and limits
+- [x] Week 2: transfers, double-entry ledger, idempotency and limits (Days 6 to 10)
 - [ ] Week 3: transactional outbox, Kafka events, notifications, Keycloak security, gateway
 - [ ] Week 4: resilience, observability, Docker and Kubernetes, AWS deployment guide
 
@@ -427,6 +454,8 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 - **Filters are small, combinable Specifications.** Each optional filter is one condition, so there is no repository
   method per combination. Results are sorted by time and then id, so no entry is repeated or skipped between pages.
 - **Statement entries never change.** They are history; a mistake is corrected with a new entry.
+- **The same tests on two databases.** Each PostgreSQL test class extends the H2 one, so a new test covers both without
+  extra work. H2 keeps the daily loop fast; PostgreSQL proves the locking, constraints and SQL on the real thing.
 - **UUID ids assigned in Java**, so `equals`/`hashCode` are stable before and after saving.
 - **The API never exposes entities.** Requests and responses are records, so internal fields stay private and the
   tables can change without breaking clients.

@@ -22,6 +22,7 @@ jobs:
           java-version: '25'
           cache: maven
 
+      # The PostgreSQL tests use the Docker that comes with the runner
       - name: Build and run tests
         run: ./mvnw -B -ntp verify
 
@@ -32,5 +33,6 @@ jobs:
           name: reports
           path: |
             **/target/surefire-reports/
+            **/target/failsafe-reports/
             **/target/site/jacoco/
           retention-days: 7

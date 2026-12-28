@@ -112,7 +112,7 @@ class TransferApiTest {
 
     /** Makes every transfer look older, instead of waiting. */
     private void age(String column, int seconds) {
-        jdbc.sql("update transfer set %1$s = dateadd('SECOND', -%2$d, %1$s)".formatted(column, seconds)).update();
+        jdbc.sql("update transfer set %1$s = %1$s - interval '%2$d' second".formatted(column, seconds)).update();
     }
 
     @Test

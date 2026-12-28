@@ -100,14 +100,17 @@ class TransferRepositoryTest {
                 .isThrownBy(() -> transfers.saveAndFlush(first));
     }
 
-    /** The database repeats the most important rules, in case something bypasses the Java code. */
+    /**
+     * The database repeats the most important rules, in case something bypasses the Java code. Each change breaks
+     * exactly one rule, because databases differ in which broken rule they report first.
+     */
     @ParameterizedTest
-    @CsvSource({
-        "amount = 0,                                        ck_transfer_amount",
-        "to_account_number = from_account_number,           ck_transfer_accounts",
-        "status = 'UNKNOWN',                                 ck_transfer_status",
-        "rejection_reason = 'INSUFFICIENT_FUNDS',           ck_transfer_rejection",
-        "status = 'POSTED',                                 ck_transfer_completed",
+    @CsvSource(delimiter = '|', value = {
+        "amount = 0                                        | ck_transfer_amount",
+        "to_account_number = from_account_number           | ck_transfer_accounts",
+        "status = 'UNKNOWN', completed_at = created_at     | ck_transfer_status",
+        "rejection_reason = 'INSUFFICIENT_FUNDS'           | ck_transfer_rejection",
+        "status = 'POSTED'                                 | ck_transfer_completed",
     })
     void theDatabaseRefusesImpossibleTransfers(String change, String constraint) {
         savePending();

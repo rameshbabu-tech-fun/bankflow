@@ -13,7 +13,7 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
  * <p>Each test runs in a transaction that is rolled back afterwards. The schema comes from the
  * real Flyway migrations (without the local demo data), and Hibernate validates the entities
  * against it, so a mismatch between an entity and the SQL fails the build. The database is H2 in
- * PostgreSQL mode; Testcontainers with a real PostgreSQL arrives on Day 10.
+ * PostgreSQL mode; the {@code *PostgresIT} classes repeat these tests on a real PostgreSQL.
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)

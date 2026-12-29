@@ -40,6 +40,8 @@ bankflow:
       USD: 2000
       EUR: 2000
       GBP: 1500
+  outbox:
+    poll-interval: 1s # how often waiting events are sent
 
 management:
   endpoints:

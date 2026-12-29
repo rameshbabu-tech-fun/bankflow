@@ -19,11 +19,14 @@ public class TransferService {
     private final TransferIntake intake;
     private final TransferRepository transfers;
     private final LedgerClient ledger;
+    private final TransferCompletion completion;
 
-    TransferService(TransferIntake intake, TransferRepository transfers, LedgerClient ledger) {
+    TransferService(
+            TransferIntake intake, TransferRepository transfers, LedgerClient ledger, TransferCompletion completion) {
         this.intake = intake;
         this.transfers = transfers;
         this.ledger = ledger;
+        this.completion = completion;
     }
 
     /**
@@ -39,9 +42,7 @@ public class TransferService {
         }
 
         Optional<RejectionReason> refusal = ledger.move(transfer);
-        refusal.ifPresentOrElse(transfer::reject, transfer::post);
-        // The version check makes this fail if, against all timeouts, another attempt has started since.
-        return TransferResponse.from(transfers.saveAndFlush(transfer));
+        return TransferResponse.from(completion.complete(transfer, refusal));
     }
 
     public TransferResponse get(UUID id) {

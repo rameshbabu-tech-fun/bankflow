@@ -1,6 +1,7 @@
 package io.github.rameshbabu.bankflow.transfer.transfer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
@@ -35,6 +36,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.ConcurrencyFailureException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -47,7 +50,8 @@ import org.springframework.test.web.servlet.ResultActions;
  */
 @SpringBootTest(properties = {
     "spring.datasource.url=jdbc:h2:mem:transfer-api-test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
-    "bankflow.transfers.daily-limits.USD=100"
+    "bankflow.transfers.daily-limits.USD=100",
+    "bankflow.outbox.poll-interval=1h" // so the events stay as the tests left them
 })
 @AutoConfigureMockMvc
 class TransferApiTest {
@@ -69,6 +73,7 @@ class TransferApiTest {
 
     @BeforeEach
     void startEmpty() {
+        jdbc.sql("delete from outbox_event").update();
         jdbc.sql("delete from transfer").update();
         jdbc.sql("delete from payer").update();
         given(ledger.move(any())).willReturn(Optional.empty());
@@ -310,6 +315,75 @@ class TransferApiTest {
 
         assertThat(transfers()).isEqualTo(1);
         then(ledger).should(times(1)).move(any());
+    }
+
+    // Events
+
+    private List<String> eventPayloads() {
+        return jdbc.sql("select payload from outbox_event where type = 'TransferPosted'")
+                .query(String.class)
+                .list();
+    }
+
+    @Test
+    void aPostedTransferLeavesOneEventInTheOutbox() throws Exception {
+        UUID key = UUID.randomUUID();
+        String transfer = bodyOf(send(key, A, B, "30.25", "USD"));
+        send(key, A, B, "30.25", "USD"); // a repeat reports nothing new
+
+        assertThat(eventPayloads()).singleElement().satisfies(event -> {
+            assertThat(JsonPath.<String>read(event, "$.transferId")).isEqualTo(JsonPath.read(transfer, "$.id"));
+            assertThat(JsonPath.<String>read(event, "$.fromAccountNumber")).isEqualTo(A);
+            assertThat(JsonPath.<String>read(event, "$.toAccountNumber")).isEqualTo(B);
+            assertThat(JsonPath.<Double>read(event, "$.amount")).isEqualTo(30.25);
+            assertThat(JsonPath.<String>read(event, "$.currency")).isEqualTo("USD");
+            assertThat(JsonPath.<String>read(event, "$.postedAt")).isEqualTo(JsonPath.read(transfer, "$.completedAt"));
+        });
+    }
+
+    @Test
+    void aTransferThatIsNotPostedLeavesNoEvent() throws Exception {
+        expectRejected(send("100.01"), RejectionReason.DAILY_LIMIT_EXCEEDED);
+        given(ledger.move(any()))
+                .willReturn(Optional.of(RejectionReason.INSUFFICIENT_FUNDS))
+                .willThrow(new LedgerUnavailableException(null));
+        expectRejected(send("10"), RejectionReason.INSUFFICIENT_FUNDS);
+        expectProblem(send("10"), 503, "ledger-unavailable");
+
+        assertThat(eventPayloads()).isEmpty();
+    }
+
+    /** An event that is already there makes saving the new one fail, just after the transfer was updated. */
+    @Test
+    void ifTheEventCannotBeSavedTheTransferIsNotPostedEither() {
+        given(ledger.move(any())).willAnswer(call -> {
+            jdbc.sql("""
+                            insert into outbox_event (id, type, transfer_id, payload, created_at)
+                            select id, 'TransferPosted', id, '{}', created_at from transfer
+                            """).update();
+            return Optional.empty();
+        });
+        TransferRequest request = new TransferRequest(A, B, new BigDecimal("10"), Money.USD, null);
+
+        assertThatExceptionOfType(DataIntegrityViolationException.class)
+                .isThrownBy(() -> service.transfer(UUID.randomUUID(), request));
+
+        assertThat(jdbc.sql("select status from transfer").query(String.class).single()).isEqualTo("PENDING");
+    }
+
+    /** Another attempt changes the transfer during the call to the ledger. */
+    @Test
+    void ifTheTransferCannotBeSavedThereIsNoEvent() {
+        given(ledger.move(any())).willAnswer(call -> {
+            jdbc.sql("update transfer set version = version + 1").update();
+            return Optional.empty();
+        });
+        TransferRequest request = new TransferRequest(A, B, new BigDecimal("10"), Money.USD, null);
+
+        assertThatExceptionOfType(ConcurrencyFailureException.class)
+                .isThrownBy(() -> service.transfer(UUID.randomUUID(), request));
+
+        assertThat(eventPayloads()).isEmpty();
     }
 
     private static <T> List<T> runAtOnce(List<Callable<T>> work) throws Exception {

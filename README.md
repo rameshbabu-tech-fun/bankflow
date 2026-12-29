@@ -391,6 +391,47 @@ On GitHub Actions the PostgreSQL tests always run: there, a missing Docker fails
 The first run on PostgreSQL found a test that passed on H2 only by luck. It broke two database rules with one update and
 expected a certain one to be reported, but PostgreSQL reports the other one first. Now each case breaks one rule.
 
+### Watch an event leave the outbox (Day 11)
+
+Other services must hear about every posted transfer. Saving the transfer and then sending a message is not safe: if the
+service stops in between, the message is lost. So the transfer-service saves the event in its own `outbox_event` table, in
+the **same database transaction** as the transfer. A background job, the relay, sends the waiting events every second.
+Until Kafka arrives on Day 12, "sending" means one line in the log.
+
+```mermaid
+flowchart LR
+    subgraph tx [one database transaction]
+        t[transfer: POSTED]
+        e[outbox_event: waiting]
+    end
+    e --> relay[relay<br/>every second] --> log[log<br/>Day 12: Kafka]
+```
+
+Start both services as on Day 9 and make a transfer:
+
+```bash
+curl -i -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":25,"currency":"USD"}'
+```
+
+About a second later the log of the transfer-service shows `Published OutboxEvent[id=..., type=TransferPosted, ...]`.
+To see the event itself, open the H2 console of the transfer-service (see Day 6):
+
+```sql
+SELECT type, payload, created_at, published_at FROM outbox_event;
+```
+
+A rejected transfer, for example to the frozen account `100000000003`, adds no event. The setting
+`bankflow.outbox.poll-interval` says how often the relay looks; with `1h` you can watch an event wait, with an empty
+`published_at`.
+
+To run only the tests of the relay:
+
+```bash
+./mvnw -pl transfer-service -am test -Dtest=OutboxRelayTest -Dsurefire.failIfNoSpecifiedTests=false
+```
+
 ### Run a service on your own PostgreSQL
 
 To use a PostgreSQL server instead of H2, start a service with the `postgres` profile
@@ -411,6 +452,7 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 | 8 | Idempotency keys: a repeated ledger request returns the first answer and moves the money once, backed by a unique constraint; automatic retry when transfers clash (`@Retryable` around `@Transactional`); a unique key on every `Transfer`; tests that force both kinds of clash |
 | 9 | Transfer REST API: the transfer-service calls the ledger over HTTP with timeouts, stores every outcome and finishes an interrupted transfer when the request is repeated; daily limits that parallel transfers cannot get around; the error format moved to a shared `common-web` module |
 | 10 | Integration tests on a real PostgreSQL with Testcontainers: the repository, API, ledger and clash tests run on both H2 and PostgreSQL, a start-up test covers the `postgres` profile, and the build still works without Docker |
+| 11 | Transactional outbox in the transfer-service: a posted transfer and its `TransferPosted` event are saved in one database transaction, a background relay sends waiting events at least once and in batches (`FOR UPDATE SKIP LOCKED`, so several instances do not send the same event at the same time), and tests for failures on both sides |
 
 ## Roadmap
 
@@ -445,6 +487,9 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
   transfer's id as its key, so the money moves once.
 - **One attempt at a time.** A repeated request may ask the ledger again only when the previous attempt must be over.
   Otherwise one copy could hear "insufficient funds" while another, after a deposit, moves the money.
+- **Events are saved, then sent.** The event is written in the transaction that posts the transfer, so neither can exist
+  without the other. The relay marks an event as published only after sending it. A crash in between sends it again, so
+  every event has an id by which receivers can ignore a repeat.
 - **The daily limit is checked under a lock** on the paying account's row, so parallel transfers cannot each see room for
   themselves. Pending transfers count, because their money may still move.
 - **One place turns exceptions into HTTP.** Business exceptions know nothing about status codes; each service's

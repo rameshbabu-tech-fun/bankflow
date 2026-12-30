@@ -47,7 +47,7 @@ You need **Java 25**. The Maven wrapper downloads Maven for you.
 
 ```bash
 ./mvnw test                                       # the fast tests; needs only Java
-./mvnw verify                                     # all tests; with Docker running, also those on PostgreSQL (Day 10)
+./mvnw verify                                     # all tests; with Docker running, also those on PostgreSQL and Kafka
 ./mvnw install -DskipTests                        # once, so services can find the shared modules
 ./mvnw -pl account-service spring-boot:run        # start one service
 curl localhost:8081/actuator/health               # {"status":"UP"}
@@ -396,7 +396,7 @@ expected a certain one to be reported, but PostgreSQL reports the other one firs
 Other services must hear about every posted transfer. Saving the transfer and then sending a message is not safe: if the
 service stops in between, the message is lost. So the transfer-service saves the event in its own `outbox_event` table, in
 the **same database transaction** as the transfer. A background job, the relay, sends the waiting events every second.
-Until Kafka arrives on Day 12, "sending" means one line in the log.
+Without Kafka, "sending" means one line in the log; Day 12 adds Kafka.
 
 ```mermaid
 flowchart LR
@@ -404,7 +404,7 @@ flowchart LR
         t[transfer: POSTED]
         e[outbox_event: waiting]
     end
-    e --> relay[relay<br/>every second] --> log[log<br/>Day 12: Kafka]
+    e --> relay[relay<br/>every second] --> log[log, or<br/>Kafka: Day 12]
 ```
 
 Start both services as on Day 9 and make a transfer:
@@ -432,6 +432,49 @@ To run only the tests of the relay:
 ./mvnw -pl transfer-service -am test -Dtest=OutboxRelayTest -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
+### Send the events to Kafka (Day 12)
+
+With the `kafka` profile the relay sends each event to the Kafka topic `transfer-events`. Without the profile nothing
+changes: the event goes to the log, and you need nothing but Java.
+
+1. Start Kafka, in one of two ways:
+   ```bash
+   # With Docker
+   docker run -d --name bankflow-kafka -p 9092:9092 apache/kafka:4.2.2
+
+   # Without Docker: download "kafka_2.13-4.2.2.tgz" from https://kafka.apache.org/downloads, unpack it, and in its folder:
+   bin/kafka-storage.sh format --standalone -t "$(bin/kafka-storage.sh random-uuid)" -c config/server.properties
+   bin/kafka-server-start.sh config/server.properties
+   ```
+2. Start both services, each in its own terminal, the second one with the profile:
+   ```bash
+   ./mvnw -pl account-service spring-boot:run
+   ./mvnw -pl transfer-service spring-boot:run -Dspring-boot.run.profiles=kafka
+   ```
+3. Make a transfer, with the same `curl` as on Day 11. The log of the transfer-service now ends with the place in Kafka:
+   `Published OutboxEvent[...] to transfer-events-1@0` (partition 1, position 0).
+4. Read the topic (Ctrl+C stops it). Without Docker, leave out `docker exec bankflow-kafka /opt/kafka/`:
+   ```bash
+   docker exec bankflow-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
+     --topic transfer-events --from-beginning \
+     --formatter-property print.key=true --formatter-property print.headers=true
+   ```
+
+| Part of the message | Content |
+|---|---|
+| Key | The transfer's id; Kafka keeps messages with the same key in order |
+| Header `event-id` | The event's id, the same if the event is ever sent again, so a receiver can skip it |
+| Header `event-type` | `TransferPosted` |
+| Value | The event as JSON: accounts, amount, currency, description, `postedAt` |
+
+**See it survive an outage.** Stop Kafka (`docker stop bankflow-kafka`) and make another transfer. It is `POSTED` as
+usual, while the log says `Could not publish ..., trying again later`. Start Kafka again (`docker start bankflow-kafka`),
+and within seconds the event arrives.
+
+The settings are in the `kafka` part of the transfer-service's `application.yml`; `KAFKA_SERVERS` points it at another
+Kafka. Profiles can be combined: `postgres,kafka`. The tests with a real Kafka (`KafkaOutboxIT`) need Docker and run in
+`./mvnw verify`, like those on PostgreSQL.
+
 ### Run a service on your own PostgreSQL
 
 To use a PostgreSQL server instead of H2, start a service with the `postgres` profile
@@ -453,6 +496,7 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 | 9 | Transfer REST API: the transfer-service calls the ledger over HTTP with timeouts, stores every outcome and finishes an interrupted transfer when the request is repeated; daily limits that parallel transfers cannot get around; the error format moved to a shared `common-web` module |
 | 10 | Integration tests on a real PostgreSQL with Testcontainers: the repository, API, ledger and clash tests run on both H2 and PostgreSQL, a start-up test covers the `postgres` profile, and the build still works without Docker |
 | 11 | Transactional outbox in the transfer-service: a posted transfer and its `TransferPosted` event are saved in one database transaction, a background relay sends waiting events at least once and in batches (`FOR UPDATE SKIP LOCKED`, so several instances do not send the same event at the same time), and tests for failures on both sides |
+| 12 | Kafka publisher: with the `kafka` profile the relay sends each event to the `transfer-events` topic and marks it as published only after Kafka has confirmed it; key and headers let receivers keep order and skip repeats; the service starts and works while Kafka is down; tests on a real Kafka, including an outage |
 
 ## Roadmap
 
@@ -490,6 +534,8 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 - **Events are saved, then sent.** The event is written in the transaction that posts the transfer, so neither can exist
   without the other. The relay marks an event as published only after sending it. A crash in between sends it again, so
   every event has an id by which receivers can ignore a repeat.
+- **Kafka may be down.** Transfers do not need it: events wait in the outbox. The producer gives up after seconds, not
+  Kafka's usual two minutes, because the relay holds a database transaction while it waits.
 - **The daily limit is checked under a lock** on the paying account's row, so parallel transfers cannot each see room for
   themselves. Pending transfers count, because their money may still move.
 - **One place turns exceptions into HTTP.** Business exceptions know nothing about status codes; each service's

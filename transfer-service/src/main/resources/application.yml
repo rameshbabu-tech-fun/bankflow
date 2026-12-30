@@ -42,6 +42,7 @@ bankflow:
       GBP: 1500
   outbox:
     poll-interval: 1s # how often waiting events are sent
+    topic: transfer-events # where the "kafka" profile sends them
 
 management:
   endpoints:
@@ -71,3 +72,27 @@ spring:
   h2:
     console:
       enabled: false
+
+---
+# Sends the events to Kafka instead of the log. Can be combined: --spring.profiles.active=postgres,kafka
+spring:
+  config:
+    activate:
+      on-profile: kafka
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+    admin:
+      auto-create: false # not at startup, when Kafka may be down; KafkaEventPublisher does it
+      operation-timeout: 5s
+      close-timeout: 1s
+      properties:
+        metadata.recovery.strategy: none # otherwise closing it fills the log while Kafka is down
+    producer:
+      acks: all # an event has arrived only when every in-sync copy of the topic has it
+      properties:
+        enable.idempotence: true # the client's own retries cannot store an event twice
+        linger.ms: 0 # the relay waits for each event, so waiting for more to fill a batch only costs time
+        # Give up soon, because the relay keeps a database transaction open meanwhile. The next run tries again.
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000

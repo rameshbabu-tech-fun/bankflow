@@ -23,6 +23,7 @@ flowchart LR
     trf --- trfdb[(PostgreSQL)]
     trf -- transfer posted --> kafka{{Kafka}}
     kafka --> notif[notification-service<br/>:8083]
+    notif --- notifdb[(PostgreSQL)]
     kc[Keycloak<br/>OAuth2 / JWT] -.-> gw
 ```
 
@@ -475,11 +476,76 @@ The settings are in the `kafka` part of the transfer-service's `application.yml`
 Kafka. Profiles can be combined: `postgres,kafka`. The tests with a real Kafka (`KafkaOutboxIT`) need Docker and run in
 `./mvnw verify`, like those on PostgreSQL.
 
+### Notify both customers (Day 13)
+
+The notification-service now reads the topic `transfer-events` and tells both sides about every posted transfer. The
+email or SMS is simulated: it is a line in the log, with only the last 4 digits of the account numbers.
+
+```mermaid
+flowchart LR
+    topic{{transfer-events}} --> n[notification-service]
+    n -- done --> msg[a message to each side]
+    n -- fails --> retry[again after<br/>1, 2 and 4 seconds] --> n
+    n -- broken event, or<br/>all retries failed --> dlt{{transfer-events-dlt}}
+```
+
+1. Start Kafka and both other services as on Day 12 (after the `install` step above), and in a fourth terminal:
+   ```bash
+   ./mvnw -pl notification-service spring-boot:run -Dspring-boot.run.profiles=kafka
+   ```
+2. Make a transfer, with the same `curl` as on Day 11. The log of the notification-service shows:
+   ```
+   Message to the owner of account ****0002: You sent 25.00 USD to account ****0001.
+   Message to the owner of account ****0001: You received 25.00 USD from account ****0002.
+   ```
+3. To see what was sent, open <http://localhost:8083/h2-console> with JDBC URL `jdbc:h2:mem:notifications`, user `sa`,
+   empty password:
+   ```sql
+   SELECT event_id, account_number, message, sent_at FROM notification;
+   ```
+
+**Send an event twice.** Kafka delivers at least once, so repeats are normal. Send the same event by hand, twice (without
+Docker, leave out `docker exec -i bankflow-kafka /opt/kafka/`):
+
+```bash
+for i in 1 2; do
+  echo 'event-id:11111111-2222-3333-4444-555555555555,event-type:TransferPosted|{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":5,"currency":"USD"}' |
+    docker exec -i bankflow-kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 \
+      --topic transfer-events --reader-property parse.headers=true --reader-property headers.delimiter='|'
+done
+```
+
+The first one sends two messages; for the second one the log says `Already sent, skipping ...`.
+
+**Send a broken event.** It cannot ever be processed, so it goes to the dead-letter topic at once:
+
+```bash
+echo 'event-id:11111111-2222-3333-4444-666666666666,event-type:TransferPosted|this is not JSON' |
+  docker exec -i bankflow-kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 \
+    --topic transfer-events --reader-property parse.headers=true --reader-property headers.delimiter='|'
+
+# Read the dead-letter topic; the headers say where the event came from and what was wrong (Ctrl+C stops it)
+docker exec bankflow-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
+  --topic transfer-events-dlt --from-beginning --formatter-property print.headers=true
+```
+
+| What happens | What the service does |
+|---|---|
+| An event arrives again | Sends nothing; `event-id` and account number are unique in the `notification` table |
+| An event of another type | Ignores it |
+| Sending or the database fails | Tries again after 1, 2 and 4 seconds, then uses the dead-letter topic |
+| The event is broken or incomplete | Moves it to the dead-letter topic without retries |
+| Kafka is down | Waits and reconnects by itself |
+
+Nothing reads the dead-letter topic automatically: a person decides what to do with those events. After a long outage of the
+database, good events end up there too. The retry settings are in the notification-service's `application.yml`
+(`bankflow.transfer-events`).
+
 ### Run a service on your own PostgreSQL
 
 To use a PostgreSQL server instead of H2, start a service with the `postgres` profile
 (`--spring.profiles.active=postgres`, settings `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`). Each service has its own
-database: `accounts` and `transfers` by default. The profile runs only the schema migrations, never the demo data.
+database: `accounts`, `transfers` and `notifications` by default. The profile runs only the schema migrations, never the demo data.
 
 ## Progress
 
@@ -497,6 +563,7 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
 | 10 | Integration tests on a real PostgreSQL with Testcontainers: the repository, API, ledger and clash tests run on both H2 and PostgreSQL, a start-up test covers the `postgres` profile, and the build still works without Docker |
 | 11 | Transactional outbox in the transfer-service: a posted transfer and its `TransferPosted` event are saved in one database transaction, a background relay sends waiting events at least once and in batches (`FOR UPDATE SKIP LOCKED`, so several instances do not send the same event at the same time), and tests for failures on both sides |
 | 12 | Kafka publisher: with the `kafka` profile the relay sends each event to the `transfer-events` topic and marks it as published only after Kafka has confirmed it; key and headers let receivers keep order and skip repeats; the service starts and works while Kafka is down; tests on a real Kafka, including an outage |
+| 13 | Notification consumer: the notification-service reads the `transfer-events` topic and sends a simulated message to both sides of a transfer; repeated events send nothing, backed by a unique constraint; retries with growing delays, then a dead-letter topic; account numbers are masked in messages and logs; tests on a real Kafka and PostgreSQL |
 
 ## Roadmap
 
@@ -536,6 +603,13 @@ database: `accounts` and `transfers` by default. The profile runs only the schem
   every event has an id by which receivers can ignore a repeat.
 - **Kafka may be down.** Transfers do not need it: events wait in the outbox. The producer gives up after seconds, not
   Kafka's usual two minutes, because the relay holds a database transaction while it waits.
+- **Receiving twice, notifying once.** The notification-service saves which account got a message for which event, in the
+  same transaction that sends it, and writes that row first: a second instance with the same event waits at the unique
+  constraint and then sends nothing. Only a crash between sending and the commit can repeat a message.
+- **One bad event must not stop the others.** Retries block the partition for a few seconds, which keeps the order; then the
+  event moves to the dead-letter topic. If even that fails, it is tried again, so no event is dropped.
+- **Services share a message format, not code.** The notification-service has its own small `TransferPosted` with only the
+  fields it needs and ignores the rest, so both services can be released separately.
 - **The daily limit is checked under a lock** on the paying account's row, so parallel transfers cannot each see room for
   themselves. Pending transfers count, because their money may still move.
 - **One place turns exceptions into HTTP.** Business exceptions know nothing about status codes; each service's

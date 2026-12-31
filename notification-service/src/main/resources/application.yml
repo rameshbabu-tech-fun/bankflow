@@ -5,8 +5,33 @@ spring:
     virtual:
       enabled: true
 
+  # Default (local) setup: in-memory H2 running in PostgreSQL mode, so the service starts with
+  # nothing installed but Java. Use the "postgres" profile for a real PostgreSQL database.
+  datasource:
+    url: jdbc:h2:mem:notifications;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate # Flyway owns the schema; Hibernate only checks that the entities match it
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  h2:
+    console:
+      enabled: true # browse the table at http://localhost:8083/h2-console
+
 server:
   port: 8083
+
+bankflow:
+  transfer-events:
+    topic: transfer-events # must be the same as in the transfer-service
+    dead-letter-topic: transfer-events-dlt # for events that cannot be processed
+    retries: 3 # after the first attempt; the delay doubles each time
+    first-retry-delay: 1s
 
 management:
   endpoints:
@@ -21,3 +46,49 @@ info:
   app:
     name: notification-service
     description: Sends customer notifications for posted transfers
+
+---
+spring:
+  config:
+    activate:
+      on-profile: postgres
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/notifications}
+    username: ${DB_USERNAME:bankflow}
+    password: ${DB_PASSWORD:bankflow}
+    hikari:
+      data-source-properties:
+        logServerErrorDetail: false # the details of an error quote the row, with the account number
+  h2:
+    console:
+      enabled: false
+
+---
+# Receives the events from Kafka; without this profile nothing arrives. Can be combined: postgres,kafka
+spring:
+  config:
+    activate:
+      on-profile: kafka
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+    admin:
+      auto-create: false # not at startup, when Kafka may be down; DeadLetters does it
+      operation-timeout: 5s
+      close-timeout: 1s
+      properties:
+        metadata.recovery.strategy: none # otherwise closing it fills the log while Kafka is down
+    consumer:
+      group-id: notification-service # instances with the same group share the work
+      auto-offset-reset: earliest # the first start also reads the events that are already there
+      properties:
+        # The topic belongs to the transfer-service. If this consumer created it, it would get 1 partition, not 3.
+        allow.auto.create.topics: false
+        metadata.max.age.ms: 10000 # so a topic that is created later is found within 10 seconds, not 5 minutes
+        reconnect.backoff.max.ms: 10000 # while Kafka is down
+    producer: # for the dead-letter topic
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000

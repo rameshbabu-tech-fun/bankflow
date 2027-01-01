@@ -1,11 +1,14 @@
 package io.github.rameshbabu.bankflow.account.account;
 
+import io.github.rameshbabu.bankflow.web.Caller;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
 import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -36,38 +39,44 @@ class AccountController {
 
     @PostMapping
     ResponseEntity<AccountResponse> open(
-            @Valid @RequestBody OpenAccountRequest request, UriComponentsBuilder uri) {
-        AccountResponse account = service.open(request);
+            @AuthenticationPrincipal Jwt token,
+            @Valid @RequestBody OpenAccountRequest request,
+            UriComponentsBuilder uri) {
+        AccountResponse account = service.open(Caller.from(token), request);
         URI location = uri.path("/api/v1/accounts/{accountNumber}").build(account.accountNumber());
         return ResponseEntity.created(location).body(account);
     }
 
     @GetMapping("/{accountNumber}")
     AccountResponse get(
+            @AuthenticationPrincipal Jwt token,
             @PathVariable @Pattern(regexp = ACCOUNT_NUMBER, message = ACCOUNT_NUMBER_MESSAGE) String accountNumber) {
-        return service.get(accountNumber);
+        return service.get(Caller.from(token), accountNumber);
     }
 
     @GetMapping
-    List<AccountResponse> listForCustomer(@RequestParam UUID customerId) {
-        return service.listForCustomer(customerId);
+    List<AccountResponse> listForCustomer(@AuthenticationPrincipal Jwt token, @RequestParam UUID customerId) {
+        return service.listForCustomer(Caller.from(token), customerId);
     }
 
     @PostMapping("/{accountNumber}/freeze")
     AccountResponse freeze(
+            @AuthenticationPrincipal Jwt token,
             @PathVariable @Pattern(regexp = ACCOUNT_NUMBER, message = ACCOUNT_NUMBER_MESSAGE) String accountNumber) {
-        return service.freeze(accountNumber);
+        return service.freeze(Caller.from(token), accountNumber);
     }
 
     @PostMapping("/{accountNumber}/unfreeze")
     AccountResponse unfreeze(
+            @AuthenticationPrincipal Jwt token,
             @PathVariable @Pattern(regexp = ACCOUNT_NUMBER, message = ACCOUNT_NUMBER_MESSAGE) String accountNumber) {
-        return service.unfreeze(accountNumber);
+        return service.unfreeze(Caller.from(token), accountNumber);
     }
 
     @PostMapping("/{accountNumber}/close")
     AccountResponse close(
+            @AuthenticationPrincipal Jwt token,
             @PathVariable @Pattern(regexp = ACCOUNT_NUMBER, message = ACCOUNT_NUMBER_MESSAGE) String accountNumber) {
-        return service.close(accountNumber);
+        return service.close(Caller.from(token), accountNumber);
     }
 }

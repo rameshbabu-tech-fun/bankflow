@@ -10,7 +10,7 @@
     </parent>
     <artifactId>common-web</artifactId>
     <name>common-web</name>
-    <description>Error format and validation shared by the REST services</description>
+    <description>Error format, validation and sign-in checks shared by the REST services</description>
 
     <dependencies>
         <dependency>
@@ -20,6 +20,10 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
         </dependency>
     </dependencies>
 </project>

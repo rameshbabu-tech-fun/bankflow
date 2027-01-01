@@ -17,8 +17,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.jayway.jsonpath.JsonPath;
 import io.github.rameshbabu.bankflow.common.Money;
+import io.github.rameshbabu.bankflow.transfer.SignedIn;
+import io.github.rameshbabu.bankflow.transfer.account.AccountClient;
+import io.github.rameshbabu.bankflow.transfer.account.AccountsUnavailableException;
 import io.github.rameshbabu.bankflow.transfer.ledger.LedgerClient;
 import io.github.rameshbabu.bankflow.transfer.ledger.LedgerUnavailableException;
+import io.github.rameshbabu.bankflow.web.Caller;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,13 +44,14 @@ import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.test.context.support.WithAnonymousUser;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
- * The transfer API end to end with real commits, so it has its own database. Only the ledger is a mock; it
- * moves the money unless a test says otherwise. The daily limit is 100 USD.
+ * The transfer API end to end with real commits, so it has its own database. Only the account-service is a
+ * mock: all accounts are Ada's, and the ledger moves the money unless a test says otherwise. The daily limit is 100 USD.
  */
 @SpringBootTest(properties = {
     "spring.datasource.url=jdbc:h2:mem:transfer-api-test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
@@ -54,7 +59,10 @@ import org.springframework.test.web.servlet.ResultActions;
     "bankflow.outbox.poll-interval=1h" // so the events stay as the tests left them
 })
 @AutoConfigureMockMvc
+@SignedIn(role = "CUSTOMER", customerId = SignedIn.ADA)
 class TransferApiTest {
+
+    private static final Caller ADA = new Caller(UUID.fromString(SignedIn.ADA), false);
 
     private static final String A = "100000000001";
     private static final String B = "100000000002";
@@ -69,6 +77,9 @@ class TransferApiTest {
     private JdbcClient jdbc;
 
     @MockitoBean
+    private AccountClient accounts;
+
+    @MockitoBean
     private LedgerClient ledger;
 
     @BeforeEach
@@ -76,6 +87,7 @@ class TransferApiTest {
         jdbc.sql("delete from outbox_event").update();
         jdbc.sql("delete from transfer").update();
         jdbc.sql("delete from payer").update();
+        given(accounts.ownerOf(any())).willReturn(Optional.of(ADA.customerId()));
         given(ledger.move(any())).willReturn(Optional.empty());
     }
 
@@ -182,6 +194,82 @@ class TransferApiTest {
                 .andExpect(jsonPath("$.detail").value(containsString("Idempotency-Key")));
     }
 
+    // Whose account, whose transfer
+
+    /** The answer is the same for an account that does not exist, and no trace is left in the other's limit. */
+    @Test
+    void nobodyCanPayFromSomeoneElsesAccount() throws Exception {
+        given(accounts.ownerOf(A)).willReturn(Optional.of(UUID.fromString(SignedIn.ALAN)));
+        expectProblem(send("10"), 404, "account-not-found");
+
+        given(accounts.ownerOf(A)).willReturn(Optional.empty());
+        expectProblem(send("10"), 404, "account-not-found");
+
+        assertThat(transfers()).isZero();
+        assertThat(jdbc.sql("select count(*) from payer").query(Long.class).single()).isZero();
+        then(ledger).should(never()).move(any());
+    }
+
+    /** Knowing someone's key and request must not be enough to read the answer. */
+    @Test
+    void someoneElsesKeyDoesNotReturnTheirTransfer() throws Exception {
+        UUID key = UUID.randomUUID();
+        expectPosted(send(key, A, B, "10", "USD"));
+
+        given(accounts.ownerOf(A)).willReturn(Optional.empty()); // what Alan gets for Ada's account
+        expectProblem(send(key, A, B, "10", "USD"), 404, "account-not-found");
+    }
+
+    @Test
+    void withoutAnAnswerAboutTheAccountNothingIsSaved() throws Exception {
+        given(accounts.ownerOf(any())).willThrow(new AccountsUnavailableException(null));
+
+        ResultActions result = send("10");
+
+        expectProblem(result, 503, "accounts-unavailable");
+        result.andExpect(header().string("Retry-After", "10"));
+        assertThat(transfers()).isZero();
+    }
+
+    @Test
+    void onlyItsMakerAndTheBankCanLookUpATransfer() throws Exception {
+        UUID id = UUID.fromString(JsonPath.read(bodyOf(send("10")), "$.id"));
+        Caller alan = new Caller(UUID.fromString(SignedIn.ALAN), false);
+        Caller grace = new Caller(null, true);
+
+        assertThat(service.get(ADA, id).id()).isEqualTo(id);
+        assertThat(service.get(grace, id).id()).isEqualTo(id);
+        assertThatExceptionOfType(TransferNotFoundException.class).isThrownBy(() -> service.get(alan, id));
+    }
+
+    /** Transfers from before Day 14 have no customer, and neither has a user without a customer id. */
+    @Test
+    void aTransferWithoutACustomerIsOnlyForTheBank() throws Exception {
+        UUID id = UUID.fromString(JsonPath.read(bodyOf(send("10")), "$.id"));
+        jdbc.sql("update transfer set customer_id = null").update();
+        Caller withoutCustomerId = new Caller(null, false);
+
+        assertThat(service.get(new Caller(null, true), id).id()).isEqualTo(id);
+        assertThatExceptionOfType(TransferNotFoundException.class).isThrownBy(() -> service.get(ADA, id));
+        assertThatExceptionOfType(TransferNotFoundException.class)
+                .isThrownBy(() -> service.get(withoutCustomerId, id));
+    }
+
+    @Test
+    @SignedIn(role = "ADMIN")
+    void anAdminCannotMakeATransfer() throws Exception {
+        expectProblem(send("10"), 403, "not-allowed");
+        assertThat(transfers()).isZero();
+    }
+
+    @Test
+    @WithAnonymousUser
+    void withoutATokenNothingWorks() throws Exception {
+        expectProblem(send("10"), 401, "not-signed-in");
+        expectProblem(mockMvc.perform(get("/api/v1/transfers/{id}", UUID.randomUUID())), 401, "not-signed-in");
+        assertThat(transfers()).isZero();
+    }
+
     // Daily limit
 
     @Test
@@ -230,7 +318,7 @@ class TransferApiTest {
     void parallelTransfersCannotExceedTheLimitTogether() throws Exception {
         TransferRequest request = new TransferRequest(A, B, new BigDecimal("20"), Money.USD, null);
         List<Callable<TransferResponse>> work = Stream.generate(
-                        () -> (Callable<TransferResponse>) () -> service.transfer(UUID.randomUUID(), request))
+                        () -> (Callable<TransferResponse>) () -> service.transfer(ADA, UUID.randomUUID(), request))
                 .limit(12)
                 .toList();
 
@@ -305,7 +393,7 @@ class TransferApiTest {
         TransferRequest request = new TransferRequest(A, B, new BigDecimal("10"), Money.USD, null);
         Callable<TransferResponse> copy = () -> {
             try {
-                return service.transfer(key, request);
+                return service.transfer(ADA, key, request);
             } catch (TransferInProgressException stillRunning) {
                 return null;
             }
@@ -366,7 +454,7 @@ class TransferApiTest {
         TransferRequest request = new TransferRequest(A, B, new BigDecimal("10"), Money.USD, null);
 
         assertThatExceptionOfType(DataIntegrityViolationException.class)
-                .isThrownBy(() -> service.transfer(UUID.randomUUID(), request));
+                .isThrownBy(() -> service.transfer(ADA, UUID.randomUUID(), request));
 
         assertThat(jdbc.sql("select status from transfer").query(String.class).single()).isEqualTo("PENDING");
     }
@@ -381,7 +469,7 @@ class TransferApiTest {
         TransferRequest request = new TransferRequest(A, B, new BigDecimal("10"), Money.USD, null);
 
         assertThatExceptionOfType(ConcurrencyFailureException.class)
-                .isThrownBy(() -> service.transfer(UUID.randomUUID(), request));
+                .isThrownBy(() -> service.transfer(ADA, UUID.randomUUID(), request));
 
         assertThat(eventPayloads()).isEmpty();
     }

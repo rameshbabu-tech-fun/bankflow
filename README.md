@@ -24,13 +24,13 @@ flowchart LR
     trf -- transfer posted --> kafka{{Kafka}}
     kafka --> notif[notification-service<br/>:8083]
     notif --- notifdb[(PostgreSQL)]
-    kc[Keycloak<br/>OAuth2 / JWT] -.-> gw
+    kc[Keycloak<br/>OAuth2 / JWT] -.-> gw & acc & trf
 ```
 
 | Module | Responsibility |
 |---|---|
 | `common` | Shared domain types, such as `Money` (currency-safe amounts) |
-| `common-web` | Shared by the REST services: the error format and request validation |
+| `common-web` | Shared by the REST services: the error format, request validation and the sign-in checks |
 | `account-service` | Customers, accounts, balances and the ledger |
 | `transfer-service` | Transfers with idempotency keys, optimistic locking and daily limits |
 | `notification-service` | Consumes transfer events and notifies customers |
@@ -48,11 +48,22 @@ You need **Java 25**. The Maven wrapper downloads Maven for you.
 
 ```bash
 ./mvnw test                                       # the fast tests; needs only Java
-./mvnw verify                                     # all tests; with Docker running, also those on PostgreSQL and Kafka
+./mvnw verify                                     # all tests; with Docker running, also those on PostgreSQL, Kafka and Keycloak
 ./mvnw install -DskipTests                        # once, so services can find the shared modules
 ./mvnw -pl account-service spring-boot:run        # start one service
 curl localhost:8081/actuator/health               # {"status":"UP"}
 ```
+
+**Every API request needs an access token** (since Day 14). So start Keycloak first, see
+[Sign in with Keycloak](#sign-in-with-keycloak-day-14), and run this in the terminal where you use `curl`, in the
+project's folder:
+
+```bash
+ADA="Authorization: Bearer $(keycloak/token.sh ada)"                   # the demo customer
+SERVICE="Authorization: Bearer $(keycloak/token.sh transfer-service)"  # for the ledger examples
+```
+
+The tokens work for 30 minutes. After that you get `401`; run the two lines again.
 
 ### Look at the account-service database (Day 2)
 
@@ -78,16 +89,16 @@ With the account-service running, in another terminal:
 
 ```bash
 # A demo customer's accounts, then one account
-curl "localhost:8081/api/v1/accounts?customerId=11111111-1111-1111-1111-111111111111"
-curl localhost:8081/api/v1/accounts/100000000001
+curl -H "$ADA" "localhost:8081/api/v1/accounts?customerId=11111111-1111-1111-1111-111111111111"
+curl -H "$ADA" localhost:8081/api/v1/accounts/100000000001
 
 # Open a new savings account: 201 Created, with its address in the Location header
-curl -i -X POST localhost:8081/api/v1/accounts -H "Content-Type: application/json" \
+curl -i -H "$ADA" -X POST localhost:8081/api/v1/accounts -H "Content-Type: application/json" \
   -d '{"customerId":"11111111-1111-1111-1111-111111111111","type":"SAVINGS","currency":"USD"}'
 
 # Freeze the demo checking account twice: 200 OK, then 409 Conflict
-curl -i -X POST localhost:8081/api/v1/accounts/100000000001/freeze
-curl -i -X POST localhost:8081/api/v1/accounts/100000000001/freeze
+curl -i -H "$ADA" -X POST localhost:8081/api/v1/accounts/100000000001/freeze
+curl -i -H "$ADA" -X POST localhost:8081/api/v1/accounts/100000000001/freeze
 ```
 
 | Method and path | What it does |
@@ -99,7 +110,7 @@ curl -i -X POST localhost:8081/api/v1/accounts/100000000001/freeze
 | `POST /api/v1/accounts/{accountNumber}/unfreeze` | Make a frozen account active again |
 | `POST /api/v1/accounts/{accountNumber}/close` | Close for good (balance must be zero) |
 
-Invalid input gets `400`, an unknown account or customer `404`, and an action the account's status does not allow `409`.
+Unfreezing is only for bank staff (Day 14). Invalid input gets `400`, an unknown account or customer `404`, and an action the account's status does not allow `409`.
 
 ### See the error responses (Day 4)
 
@@ -108,14 +119,14 @@ With the account-service running:
 
 ```bash
 # Two wrong fields: 400, with one entry per field under "errors"
-curl -i -X POST localhost:8081/api/v1/accounts -H "Content-Type: application/json" \
+curl -i -H "$ADA" -X POST localhost:8081/api/v1/accounts -H "Content-Type: application/json" \
   -d '{"type":"SAVINGS","currency":"XAU"}'
 
 # An account that does not exist: 404
-curl -i localhost:8081/api/v1/accounts/999999999999
+curl -i -H "$ADA" localhost:8081/api/v1/accounts/999999999999
 
 # Closing an account that still holds money: 409
-curl -i -X POST localhost:8081/api/v1/accounts/100000000002/close
+curl -i -H "$ADA" -X POST localhost:8081/api/v1/accounts/100000000002/close
 ```
 
 The first one answers:
@@ -143,6 +154,9 @@ The first one answers:
 | `currency-mismatch` | 409 | The amount and both accounts are not all in the same currency |
 | `concurrent-update` | 409 | Another request changed the account at the same moment; load it again and retry |
 | `idempotency-key-reused` | 422 | The `Idempotency-Key` already belongs to a different transfer (Day 8) |
+| `not-signed-in` | 401 | No access token, or one that is expired or not valid (Day 14) |
+| `not-allowed` | 403 | The role of the user does not allow this request (Day 14) |
+| `sign-in-unavailable` | 503 | The token cannot be checked because Keycloak does not answer (Day 14) |
 | `internal-error` | 500 | Unexpected failure; details are only in the server log |
 
 Errors that Spring itself detects, such as an unsupported method, have the same shape without a bankflow `type`.
@@ -153,14 +167,14 @@ The demo accounts now have some history. With the account-service running:
 
 ```bash
 # Newest entries first, three per page; then the next page
-curl "localhost:8081/api/v1/accounts/100000000001/statement?size=3"
-curl "localhost:8081/api/v1/accounts/100000000001/statement?size=3&page=1"
+curl -H "$ADA" "localhost:8081/api/v1/accounts/100000000001/statement?size=3"
+curl -H "$ADA" "localhost:8081/api/v1/accounts/100000000001/statement?size=3&page=1"
 
 # Money that went out in January, 50 USD or more
-curl "localhost:8081/api/v1/accounts/100000000001/statement?from=2026-01-01&to=2026-01-31&type=DEBIT&minAmount=50"
+curl -H "$ADA" "localhost:8081/api/v1/accounts/100000000001/statement?from=2026-01-01&to=2026-01-31&type=DEBIT&minAmount=50"
 
 # Two wrong parameters: 400, naming both
-curl -i "localhost:8081/api/v1/accounts/100000000001/statement?type=GIFT&page=first"
+curl -i -H "$ADA" "localhost:8081/api/v1/accounts/100000000001/statement?type=GIFT&page=first"
 ```
 
 The third one answers:
@@ -236,19 +250,19 @@ The account-service can now move money between two accounts. With it running:
 
 ```bash
 # Move 250 USD from Ada's checking to her savings account: 201 Created
-curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+curl -i -H "$SERVICE" -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000002","amount":250,"currency":"USD","description":"Monthly savings"}'
 
 # The newest line of each statement: a DEBIT and a CREDIT with the same transactionId
-curl "localhost:8081/api/v1/accounts/100000000001/statement?size=1"
-curl "localhost:8081/api/v1/accounts/100000000002/statement?size=1"
+curl -H "$ADA" "localhost:8081/api/v1/accounts/100000000001/statement?size=1"
+curl -H "$ADA" "localhost:8081/api/v1/accounts/100000000002/statement?size=1"
 
 # Too much money: 409 insufficient-funds. To a frozen account: 409 account-state. Nothing moves.
-curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+curl -i -H "$SERVICE" -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000002","amount":99999,"currency":"USD"}'
-curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+curl -i -H "$SERVICE" -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000003","amount":10,"currency":"USD"}'
 ```
@@ -273,13 +287,13 @@ it as `Idempotency-Key`; repeating the request with the same key is always safe.
 KEY=$(uuidgen)
 
 # Run this one twice: both answers have the same transactionId, and 25 USD moves only once
-curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+curl -i -H "$SERVICE" -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
   -H "Idempotency-Key: $KEY" \
   -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000002","amount":25,"currency":"USD"}'
-curl localhost:8081/api/v1/accounts/100000000001
+curl -H "$ADA" localhost:8081/api/v1/accounts/100000000001
 
 # The same key for another amount: 422 idempotency-key-reused
-curl -i -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+curl -i -H "$SERVICE" -X POST localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
   -H "Idempotency-Key: $KEY" \
   -d '{"fromAccountNumber":"100000000001","toAccountNumber":"100000000002","amount":30,"currency":"USD"}'
 ```
@@ -315,20 +329,20 @@ In a third terminal:
 
 ```bash
 # 1500 USD from savings to checking: 201 Created, "status": "POSTED"
-curl -i -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+curl -i -H "$ADA" -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":1500,"currency":"USD","description":"Holiday"}'
 
 # Look it up again: use the path from the Location header
-curl localhost:8082/api/v1/transfers/<id>
+curl -H "$ADA" localhost:8082/api/v1/transfers/<id>
 
 # Another 600 would pass the daily limit of 2000: "status": "REJECTED", "rejectionReason": "DAILY_LIMIT_EXCEEDED"
-curl -i -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+curl -i -H "$ADA" -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":600,"currency":"USD"}'
 
 # To a frozen account: "rejectionReason": "ACCOUNT_NOT_ACTIVE"
-curl -i -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+curl -i -H "$ADA" -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000003","amount":10,"currency":"USD"}'
 ```
@@ -340,13 +354,18 @@ up; to try again, for example after a deposit, send a new key.
 
 ```bash
 KEY=$(uuidgen)
-curl -i -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+curl -i -H "$ADA" -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
   -H "Idempotency-Key: $KEY" \
   -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":100,"currency":"USD"}'
 ```
 
-The answer is `503 ledger-unavailable`. Start the account-service again, wait 10 seconds and repeat the same `curl`: the
-same transfer is now `POSTED`. (The demo data starts fresh, so the earlier 1500 are back in the savings account.)
+The answer is `503 accounts-unavailable`, because nobody can say whose account it is (Day 14); nothing is saved. Start the
+account-service again and repeat the same `curl`: the transfer is now `POSTED`. (The demo data starts fresh, so the
+earlier 1500 are back in the savings account.)
+
+If the connection breaks later, while the money is being moved, the answer is `503 ledger-unavailable`. Then the transfer
+is already saved as `PENDING`, and the same request, sent again after 10 seconds, finishes it.
+`afterAnOutageTheSameRequestFinishesTheTransfer` in `TransferApiTest` shows this.
 
 | Method and path | What it does |
 |---|---|
@@ -358,10 +377,12 @@ Errors have the same format as in the account-service (Day 4), with these types:
 | `type` (after `urn:bankflow:problem:`) | Status | Meaning |
 |---|---|---|
 | `invalid-request` | 400 | A field is missing or not valid; nothing was saved |
-| `transfer-not-found` | 404 | No such transfer |
+| `account-not-found` | 404 | The paying account does not exist or is not yours (Day 14) |
+| `transfer-not-found` | 404 | No such transfer, or not yours |
 | `transfer-in-progress` | 409 | An earlier copy of this request may still be running; send it again after `Retry-After` seconds |
 | `concurrent-update` | 409 | Too many clashing requests at once; send the same request again |
 | `idempotency-key-reused` | 422 | The key already belongs to a different transfer |
+| `accounts-unavailable` | 503 | The paying account could not be checked, nothing was saved; send the same request again |
 | `ledger-unavailable` | 503 | Saved but not finished; send the same request again after `Retry-After` seconds |
 
 The limits are in the transfer-service's `application.yml` (`bankflow.transfers.daily-limits`): per paying account,
@@ -411,7 +432,7 @@ flowchart LR
 Start both services as on Day 9 and make a transfer:
 
 ```bash
-curl -i -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+curl -i -H "$ADA" -X POST localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":25,"currency":"USD"}'
 ```
@@ -541,6 +562,90 @@ Nothing reads the dead-letter topic automatically: a person decides what to do w
 database, good events end up there too. The retry settings are in the notification-service's `application.yml`
 (`bankflow.transfer-events`).
 
+### Sign in with Keycloak (Day 14)
+
+Until now anybody could read every account. From today each request needs an access token, a signed note from
+[Keycloak](https://www.keycloak.org) that says who you are and what your role is. The services check it themselves.
+
+```mermaid
+sequenceDiagram
+    actor Ada
+    participant K as Keycloak
+    participant T as transfer-service
+    participant A as account-service
+    Ada->>K: name and password
+    K-->>Ada: token (CUSTOMER, Ada's customer id)
+    Ada->>T: make a transfer, with her token
+    T->>A: whose account is this? with Ada's token
+    A-->>T: Ada's
+    T->>K: sign in as transfer-service
+    K-->>T: token (SERVICE)
+    T->>A: move the money, with the service's token
+    T-->>Ada: POSTED
+```
+
+1. Start Keycloak, in one of two ways, from the project's folder. It loads the demo users from `keycloak/bankflow-realm.json`.
+   ```bash
+   # With Docker
+   docker run -d --name bankflow-keycloak -p 127.0.0.1:8180:8080 \
+     -v "$PWD/keycloak:/opt/keycloak/data/import:ro" keycloak/keycloak:26.8.4 start-dev --import-realm
+
+   # Without Docker, only Java: download and unpack it (once, about 200 MB), then start it in a terminal of its own
+   curl -L -o /tmp/keycloak.zip https://github.com/keycloak/keycloak/releases/download/26.8.4/keycloak-26.8.4.zip
+   unzip -q /tmp/keycloak.zip -d ~ && mkdir -p ~/keycloak-26.8.4/data/import
+   cp keycloak/bankflow-realm.json ~/keycloak-26.8.4/data/import/
+   ~/keycloak-26.8.4/bin/kc.sh start-dev --http-port=8180 --import-realm
+   ```
+   It is ready when <http://localhost:8180/realms/bankflow> shows some JSON.
+2. Start the account-service and the transfer-service as on Day 9.
+3. Get a token for each demo user:
+   ```bash
+   ADA="Authorization: Bearer $(keycloak/token.sh ada)"
+   ALAN="Authorization: Bearer $(keycloak/token.sh alan)"
+   GRACE="Authorization: Bearer $(keycloak/token.sh grace)"
+   ```
+
+| User (password is the same) | Role | May do |
+|---|---|---|
+| `ada`, `alan` | `CUSTOMER` | See, open, freeze and close their own accounts, and make and look up their own transfers |
+| `grace` | `ADMIN` | See and manage all accounts and look up all transfers, and unfreeze accounts; cannot move money |
+| `transfer-service` | `SERVICE` | Use the ledger, and nothing else |
+
+Now try to break in:
+
+```bash
+# No token: 401. Ada: 200. Alan: 404, as if the account did not exist. Grace: 200
+curl -i localhost:8081/api/v1/accounts/100000000001
+curl -i -H "$ADA" localhost:8081/api/v1/accounts/100000000001
+curl -i -H "$ALAN" localhost:8081/api/v1/accounts/100000000001
+curl -i -H "$GRACE" localhost:8081/api/v1/accounts/100000000001
+
+# Alan tries to pay himself from Ada's savings: 404, and nothing is saved
+curl -i -X POST -H "$ALAN" localhost:8082/api/v1/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000003","amount":500,"currency":"USD"}'
+
+# Ada goes straight to the ledger, to get around the daily limit: 403
+curl -i -X POST -H "$ADA" localhost:8081/api/v1/ledger/transfers -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":5000,"currency":"USD"}'
+
+# Alan's account is frozen. He cannot release it himself (403), but Grace can (200)
+curl -i -X POST -H "$ALAN" localhost:8081/api/v1/accounts/100000000003/unfreeze
+curl -i -X POST -H "$GRACE" localhost:8081/api/v1/accounts/100000000003/unfreeze
+```
+
+To look inside a token, paste the output of `keycloak/token.sh ada` into <https://jwt.io>. (Only do that with demo tokens: a
+token is as good as a password until it expires.) The parts that matter here are `iss` (who issued it), `aud` (for whom:
+`bankflow`), `exp` (until when), `realm_access.roles` and `customer_id`.
+
+The users, passwords and the client secret in `keycloak/` are for local demos only. For a real installation, set
+`KEYCLOAK_ISSUER` in both services and `LEDGER_CLIENT_SECRET` in the transfer-service. `keycloak/token.sh` sends the
+password itself, which is fine for a demo; a real app would use Keycloak's login page.
+
+The notification-service has no API, so it needs no sign-in. The tests with a real Keycloak (`KeycloakIT`) need Docker and
+run in `./mvnw verify`.
+
 ### Run a service on your own PostgreSQL
 
 To use a PostgreSQL server instead of H2, start a service with the `postgres` profile
@@ -564,6 +669,7 @@ database: `accounts`, `transfers` and `notifications` by default. The profile ru
 | 11 | Transactional outbox in the transfer-service: a posted transfer and its `TransferPosted` event are saved in one database transaction, a background relay sends waiting events at least once and in batches (`FOR UPDATE SKIP LOCKED`, so several instances do not send the same event at the same time), and tests for failures on both sides |
 | 12 | Kafka publisher: with the `kafka` profile the relay sends each event to the `transfer-events` topic and marks it as published only after Kafka has confirmed it; key and headers let receivers keep order and skip repeats; the service starts and works while Kafka is down; tests on a real Kafka, including an outage |
 | 13 | Notification consumer: the notification-service reads the `transfer-events` topic and sends a simulated message to both sides of a transfer; repeated events send nothing, backed by a unique constraint; retries with growing delays, then a dead-letter topic; account numbers are masked in messages and logs; tests on a real Kafka and PostgreSQL |
+| 14 | Sign-in with Keycloak: every request needs a JWT access token, with the roles `CUSTOMER`, `ADMIN` and `SERVICE`; customers reach only their own accounts and transfers, and someone else's look as if they did not exist; the transfer-service signs in as itself to use the ledger; 401 and 403 in the common error format; tests for every rule, and with tokens of a real Keycloak |
 
 ## Roadmap
 
@@ -614,6 +720,15 @@ database: `accounts`, `transfers` and `notifications` by default. The profile ru
   themselves. Pending transfers count, because their money may still move.
 - **One place turns exceptions into HTTP.** Business exceptions know nothing about status codes; each service's
   `ApiExceptionHandler` maps them, so every error looks the same and unexpected ones never leak internals.
+- **Two checks for each request.** The role decides which addresses a user may call, in one list per service; an address
+  that is not on it is refused. Whose account it is depends on the data, so the service layer checks that.
+- **"Not yours" looks like "not found".** A `403` would tell a stranger that the account number exists.
+- **The customer id comes from the token, never from the request.** Keycloak signs it, and only an administrator can change
+  it there.
+- **The transfer-service uses two tokens.** It asks whose account it is with the customer's own token, so it sees no more
+  than they do. It moves money with its own token, because customers must not reach the ledger directly.
+- **Checking a token needs no call.** The services load Keycloak's public keys once and keep them for a while, so a short
+  outage of Keycloak stops new sign-ins but not the people who already have a token.
 - **Flyway owns the schema.** Hibernate runs with `ddl-auto: validate`, so an entity that drifts from the SQL fails
   at startup and in the tests. Balances are `NUMERIC(19,4)`, never floating point.
 - **Filters are small, combinable Specifications.** Each optional filter is one condition, so there is no repository

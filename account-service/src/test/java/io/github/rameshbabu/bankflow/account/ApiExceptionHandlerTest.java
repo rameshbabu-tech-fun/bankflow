@@ -16,6 +16,7 @@ import io.github.rameshbabu.bankflow.account.account.AccountStateException;
 import io.github.rameshbabu.bankflow.account.customer.CustomerNotFoundException;
 import io.github.rameshbabu.bankflow.account.ledger.LedgerService;
 import io.github.rameshbabu.bankflow.account.statement.StatementService;
+import io.github.rameshbabu.bankflow.web.Caller;
 import java.util.UUID;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -31,7 +33,11 @@ import org.springframework.test.web.servlet.ResultActions;
 
 /** The body of every kind of error: RFC 9457 Problem Details. */
 @WebMvcTest
+@Import(SecurityConfiguration.class)
+@SignedIn(role = "ADMIN")
 class ApiExceptionHandlerTest {
+
+    private static final Caller ADMIN = new Caller(null, true);
 
     private static final String ACCOUNTS = "/api/v1/accounts";
     private static final String NUMBER = "100000000001";
@@ -64,7 +70,7 @@ class ApiExceptionHandlerTest {
 
     @Test
     void unknownAccount() throws Exception {
-        given(service.get(NUMBER)).willThrow(new AccountNotFoundException(NUMBER));
+        given(service.get(ADMIN, NUMBER)).willThrow(new AccountNotFoundException(NUMBER));
 
         ResultActions result = mockMvc.perform(get(ACCOUNTS + "/" + NUMBER));
 
@@ -75,14 +81,14 @@ class ApiExceptionHandlerTest {
 
     @Test
     void unknownCustomer() throws Exception {
-        given(service.listForCustomer(any())).willThrow(new CustomerNotFoundException(UUID.fromString(CUSTOMER_ID)));
+        given(service.listForCustomer(any(), any())).willThrow(new CustomerNotFoundException(UUID.fromString(CUSTOMER_ID)));
 
         expectProblem(mockMvc.perform(get(ACCOUNTS).param("customerId", CUSTOMER_ID)), 404, "customer-not-found");
     }
 
     @Test
     void theTwoKindsOfConflictHaveDifferentTypes() throws Exception {
-        given(service.freeze(NUMBER))
+        given(service.freeze(ADMIN, NUMBER))
                 .willThrow(new AccountStateException("already frozen"))
                 .willThrow(new ObjectOptimisticLockingFailureException(Account.class, NUMBER));
 
@@ -147,14 +153,14 @@ class ApiExceptionHandlerTest {
         mockMvc.perform(delete(ACCOUNTS + "/" + NUMBER))
                 .andExpect(status().isMethodNotAllowed())
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON));
-        mockMvc.perform(get("/no-such-page"))
+        mockMvc.perform(get(ACCOUNTS + "/no/such/page"))
                 .andExpect(status().isNotFound())
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON));
     }
 
     @Test
     void unexpectedErrorsDoNotLeakInternals() throws Exception {
-        given(service.get(NUMBER)).willThrow(new IllegalStateException("password=secret at db-host-7"));
+        given(service.get(ADMIN, NUMBER)).willThrow(new IllegalStateException("password=secret at db-host-7"));
 
         ResultActions result = mockMvc.perform(get(ACCOUNTS + "/" + NUMBER));
 

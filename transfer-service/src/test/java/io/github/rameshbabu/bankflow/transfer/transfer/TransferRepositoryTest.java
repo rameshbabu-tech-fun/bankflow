@@ -28,7 +28,7 @@ class TransferRepositoryTest {
     private JdbcTemplate jdbc;
 
     private static Transfer newTransfer(UUID idempotencyKey) {
-        return Transfer.request(idempotencyKey, "100000000001", "100000000002", usd("1234.56"), "Rent");
+        return Transfer.request(UUID.randomUUID(), idempotencyKey, "100000000001", "100000000002", usd("1234.56"), "Rent");
     }
 
     private Transfer savePending() {

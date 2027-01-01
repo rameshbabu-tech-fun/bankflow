@@ -47,13 +47,14 @@ class TransferIntake {
             multiplier = 2,
             jitter = 10)
     @Transactional
-    public Transfer accept(UUID idempotencyKey, TransferRequest request) {
+    public Transfer accept(UUID customerId, UUID idempotencyKey, TransferRequest request) {
         lockPayer(request.fromAccountNumber());
 
         // Look for the key only after getting the lock, so a copy that was just ahead is always seen.
         Transfer transfer = transfers.findByIdempotencyKey(idempotencyKey).orElse(null);
         if (transfer == null) {
             transfer = Transfer.request(
+                    customerId,
                     idempotencyKey,
                     request.fromAccountNumber(),
                     request.toAccountNumber(),

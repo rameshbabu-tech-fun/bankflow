@@ -1,5 +1,7 @@
 package io.github.rameshbabu.bankflow.transfer;
 
+import io.github.rameshbabu.bankflow.transfer.account.AccountNotFoundException;
+import io.github.rameshbabu.bankflow.transfer.account.AccountsUnavailableException;
 import io.github.rameshbabu.bankflow.transfer.ledger.LedgerUnavailableException;
 import io.github.rameshbabu.bankflow.transfer.transfer.IdempotencyKeyReusedException;
 import io.github.rameshbabu.bankflow.transfer.transfer.Transfer;
@@ -30,6 +32,12 @@ class ApiExceptionHandler extends ProblemDetailsHandler {
         return problem(HttpStatus.NOT_FOUND, "transfer-not-found", "Transfer not found", ex.getMessage());
     }
 
+    /** The paying account does not exist or belongs to someone else. The answer does not tell which. */
+    @ExceptionHandler
+    ProblemDetail accountNotFound(AccountNotFoundException ex) {
+        return problem(HttpStatus.NOT_FOUND, "account-not-found", "Account not found", ex.getMessage());
+    }
+
     /** 422, not 409: sending the same request again can never succeed; the caller must choose a new key. */
     @ExceptionHandler
     ProblemDetail idempotencyKeyReused(IdempotencyKeyReusedException ex) {
@@ -44,6 +52,16 @@ class ApiExceptionHandler extends ProblemDetailsHandler {
     ResponseEntity<ProblemDetail> transferInProgress(TransferInProgressException ex) {
         return retryLater(
                 problem(HttpStatus.CONFLICT, "transfer-in-progress", "Transfer in progress", ex.getMessage()));
+    }
+
+    @ExceptionHandler
+    ResponseEntity<ProblemDetail> accountsUnavailable(AccountsUnavailableException ex) {
+        log.warn("No answer from the account-service, nothing was saved", ex);
+        return retryLater(problem(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "accounts-unavailable",
+                "Accounts unavailable",
+                "The paying account could not be checked and nothing was saved. Send the same request again."));
     }
 
     @ExceptionHandler

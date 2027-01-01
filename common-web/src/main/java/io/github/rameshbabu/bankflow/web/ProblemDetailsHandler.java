@@ -13,6 +13,9 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AuthenticationServiceException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -24,7 +27,7 @@ import tools.jackson.databind.exc.MismatchedInputException;
 /**
  * Turns exceptions into RFC 9457 "Problem Details" responses, so all errors of all services have one shape.
  *
- * <p>Handles what every REST API needs: invalid input and unexpected failures. Each service extends it with
+ * <p>Handles what every REST API needs: invalid input, sign-in problems and unexpected failures. Each service extends it with
  * a {@code @RestControllerAdvice} that adds its own business exceptions. The {@code type} is a stable name a
  * client can test for; {@code detail} is for people and may change. Spring's own exceptions (wrong method,
  * missing parameter and so on) are handled by the superclass.
@@ -49,6 +52,36 @@ public abstract class ProblemDetailsHandler extends ResponseEntityExceptionHandl
                 "Something went wrong on our side. Please try again later.");
         return handleExceptionInternal(
                 ex, problem, new HttpHeaders(), HttpStatus.INTERNAL_SERVER_ERROR, request);
+    }
+
+    /** No access token, or one that is expired, forged or not meant for bankflow. */
+    @ExceptionHandler
+    ResponseEntity<Object> notSignedIn(AuthenticationException ex, WebRequest request) {
+        ProblemDetail problem = problem(
+                HttpStatus.UNAUTHORIZED,
+                "not-signed-in",
+                "Not signed in",
+                "Send a valid access token in the Authorization header.");
+        return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.UNAUTHORIZED, request);
+    }
+
+    /** Signed in, but without the role that this request needs. */
+    @ExceptionHandler
+    ResponseEntity<Object> notAllowed(AccessDeniedException ex, WebRequest request) {
+        ProblemDetail problem = problem(
+                HttpStatus.FORBIDDEN, "not-allowed", "Not allowed", "Your role does not allow this request.");
+        return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.FORBIDDEN, request);
+    }
+
+    /** The access token could not be checked, because Keycloak does not answer. */
+    @ExceptionHandler
+    ResponseEntity<Object> signInUnavailable(AuthenticationServiceException ex, WebRequest request) {
+        ProblemDetail problem = problem(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "sign-in-unavailable",
+                "Sign-in unavailable",
+                "Your access token cannot be checked right now. Please try again later.");
+        return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.SERVICE_UNAVAILABLE, request);
     }
 
     /** A request body, or a group of query parameters, that breaks the validation rules. */

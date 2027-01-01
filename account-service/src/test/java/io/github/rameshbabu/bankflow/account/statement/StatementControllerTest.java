@@ -9,7 +9,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import io.github.rameshbabu.bankflow.account.SecurityConfiguration;
+import io.github.rameshbabu.bankflow.account.SignedIn;
 import io.github.rameshbabu.bankflow.account.account.AccountNotFoundException;
+import io.github.rameshbabu.bankflow.web.Caller;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -20,12 +23,17 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 /** Web-layer slice: how query parameters are read, defaulted and validated. No database. */
 @WebMvcTest(StatementController.class)
+@Import(SecurityConfiguration.class)
+@SignedIn(role = "ADMIN")
 class StatementControllerTest {
+
+    private static final Caller ADMIN = new Caller(null, true);
 
     private static final String NUMBER = "100000000001";
     private static final String STATEMENT = "/api/v1/accounts/" + NUMBER + "/statement";
@@ -46,7 +54,7 @@ class StatementControllerTest {
                 new BigDecimal("99.99"),
                 2,
                 5);
-        given(service.find(NUMBER, query)).willReturn(new StatementResponse(
+        given(service.find(ADMIN, NUMBER, query)).willReturn(new StatementResponse(
                 NUMBER,
                 "USD",
                 List.of(new StatementResponse.Entry(
@@ -72,7 +80,7 @@ class StatementControllerTest {
     void withoutParametersAsksForTheFirstTwentyEntries() throws Exception {
         mockMvc.perform(get(STATEMENT)).andExpect(status().isOk());
 
-        verify(service).find(NUMBER, new StatementQuery(null, null, null, null, null, 0, 20));
+        verify(service).find(ADMIN, NUMBER, new StatementQuery(null, null, null, null, null, 0, 20));
     }
 
     @ParameterizedTest
@@ -118,7 +126,7 @@ class StatementControllerTest {
 
     @Test
     void unknownAccountIsNotFound() throws Exception {
-        given(service.find(eq(NUMBER), any())).willThrow(new AccountNotFoundException(NUMBER));
+        given(service.find(any(), eq(NUMBER), any())).willThrow(new AccountNotFoundException(NUMBER));
 
         mockMvc.perform(get(STATEMENT))
                 .andExpect(status().isNotFound())

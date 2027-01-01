@@ -25,9 +25,26 @@ spring:
     console:
       enabled: true # browse the tables at http://localhost:8082/h2-console
   http:
-    clients: # for calls to the ledger; together shorter than Transfer.ATTEMPT_WINDOW (10 s)
-      connect-timeout: 2s
+    clients: # for calls to the account-service; see also LedgerSignIn
+      connect-timeout: 1s
       read-timeout: 5s
+  security:
+    oauth2:
+      resourceserver:
+        jwt: # every request needs an access token that this Keycloak issued for bankflow
+          issuer-uri: ${KEYCLOAK_ISSUER:http://localhost:8180/realms/bankflow}
+          jwk-set-uri: ${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/certs
+          audiences: bankflow
+      client:
+        registration:
+          ledger: # how this service signs in, as itself, to call the ledger
+            provider: keycloak
+            authorization-grant-type: client_credentials
+            client-id: transfer-service
+            client-secret: ${LEDGER_CLIENT_SECRET:local-demo-secret} # the default works only with the demo realm
+        provider:
+          keycloak:
+            token-uri: ${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/token
 
 server:
   port: 8082

@@ -9,13 +9,17 @@ import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
+import org.springframework.security.oauth2.core.OAuth2AuthorizationException;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
-/** Asks the ledger in the account-service to move money. Timeouts are set in {@code application.yml}. */
+/**
+ * Asks the ledger in the account-service to move money, signed in as this service. Timeouts are set in
+ * {@code application.yml}.
+ */
 @Component
 public class LedgerClient {
 
@@ -30,8 +34,8 @@ public class LedgerClient {
 
     private final RestClient http;
 
-    LedgerClient(RestClient.Builder builder, @Value("${bankflow.ledger.url}") String url) {
-        this.http = builder.baseUrl(url).build();
+    LedgerClient(RestClient.Builder builder, @Value("${bankflow.ledger.url}") String url, LedgerSignIn signIn) {
+        this.http = builder.baseUrl(url).requestInterceptor(signIn.interceptor()).build();
     }
 
     /** What the ledger expects as the body of {@code POST /api/v1/ledger/transfers}. */
@@ -59,10 +63,13 @@ public class LedgerClient {
                     .retrieve()
                     .toBodilessEntity();
             return Optional.empty();
+        } catch (ResourceAccessException
+                | HttpServerErrorException
+                | HttpClientErrorException.Unauthorized // the next attempt signs in again
+                | OAuth2AuthorizationException ex) { // no token from Keycloak, so the ledger was not even asked
+            throw new LedgerUnavailableException(ex);
         } catch (HttpClientErrorException ex) {
             return Optional.of(refusal(ex));
-        } catch (ResourceAccessException | HttpServerErrorException ex) {
-            throw new LedgerUnavailableException(ex);
         }
     }
 

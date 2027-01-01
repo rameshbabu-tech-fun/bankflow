@@ -16,12 +16,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 /** Plain unit tests of the transfer's business rules. No Spring, no database. */
 class TransferTest {
 
+    private static final UUID CUSTOMER = UUID.randomUUID();
+
     private static final UUID KEY = UUID.fromString("aaaaaaaa-0000-0000-0000-000000000001");
     private static final String FROM = "100000000001";
     private static final String TO = "100000000002";
 
     private static Transfer newTransfer() {
-        return Transfer.request(KEY, FROM, TO, usd("25.50"), "Rent");
+        return Transfer.request(CUSTOMER, KEY, FROM, TO, usd("25.50"), "Rent");
     }
 
     @Test
@@ -45,17 +47,17 @@ class TransferTest {
     @ValueSource(strings = {"12345", "1000000000011", "10000000000A", " 100000000001"})
     void rejectsAccountNumbersThatAreNotTwelveDigits(String number) {
         assertThatIllegalArgumentException()
-                .isThrownBy(() -> Transfer.request(KEY, number, TO, usd("1"), null))
+                .isThrownBy(() -> Transfer.request(CUSTOMER, KEY, number, TO, usd("1"), null))
                 .withMessageStartingWith("from account number must be 12 digits");
         assertThatIllegalArgumentException()
-                .isThrownBy(() -> Transfer.request(KEY, FROM, number, usd("1"), null))
+                .isThrownBy(() -> Transfer.request(CUSTOMER, KEY, FROM, number, usd("1"), null))
                 .withMessageStartingWith("to account number must be 12 digits");
     }
 
     @Test
     void rejectsATransferToTheSameAccount() {
         assertThatIllegalArgumentException()
-                .isThrownBy(() -> Transfer.request(KEY, FROM, FROM, usd("1"), null))
+                .isThrownBy(() -> Transfer.request(CUSTOMER, KEY, FROM, FROM, usd("1"), null))
                 .withMessageContaining("to itself");
     }
 
@@ -63,19 +65,19 @@ class TransferTest {
     @ValueSource(strings = {"0", "-0.01"})
     void rejectsAmountsThatAreNotPositive(String amount) {
         assertThatIllegalArgumentException()
-                .isThrownBy(() -> Transfer.request(KEY, FROM, TO, usd(amount), null))
+                .isThrownBy(() -> Transfer.request(CUSTOMER, KEY, FROM, TO, usd(amount), null))
                 .withMessageContaining("amount must be positive");
     }
 
     @Test
     void rejectsAMissingAmount() {
-        assertThatNullPointerException().isThrownBy(() -> Transfer.request(KEY, FROM, TO, null, null));
+        assertThatNullPointerException().isThrownBy(() -> Transfer.request(CUSTOMER, KEY, FROM, TO, null, null));
     }
 
     @Test
     void rejectsAMissingIdempotencyKey() {
         assertThatNullPointerException()
-                .isThrownBy(() -> Transfer.request(null, FROM, TO, usd("1"), null))
+                .isThrownBy(() -> Transfer.request(CUSTOMER, null, FROM, TO, usd("1"), null))
                 .withMessageContaining("idempotencyKey");
     }
 
@@ -83,17 +85,17 @@ class TransferTest {
     @NullAndEmptySource
     @ValueSource(strings = "   ")
     void treatsABlankDescriptionAsNone(String description) {
-        assertThat(Transfer.request(KEY, FROM, TO, usd("1"), description).getDescription()).isNull();
+        assertThat(Transfer.request(CUSTOMER, KEY, FROM, TO, usd("1"), description).getDescription()).isNull();
     }
 
     @Test
     void limitsTheDescriptionAfterRemovingSurroundingSpaces() {
         String longest = "x".repeat(Transfer.MAX_DESCRIPTION_LENGTH);
 
-        assertThat(Transfer.request(KEY, FROM, TO, usd("1"), "  " + longest + " ").getDescription())
+        assertThat(Transfer.request(CUSTOMER, KEY, FROM, TO, usd("1"), "  " + longest + " ").getDescription())
                 .isEqualTo(longest);
         assertThatIllegalArgumentException()
-                .isThrownBy(() -> Transfer.request(KEY, FROM, TO, usd("1"), longest + "x"))
+                .isThrownBy(() -> Transfer.request(CUSTOMER, KEY, FROM, TO, usd("1"), longest + "x"))
                 .withMessageContaining("at most 140 characters, got 141");
     }
 

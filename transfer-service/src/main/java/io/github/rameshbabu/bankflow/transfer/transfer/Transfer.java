@@ -34,7 +34,7 @@ public class Transfer {
 
     /**
      * How long one attempt to move the money may take before another may start. It must be longer than the
-     * connect and read timeouts of the ledger call together.
+     * connect and read timeouts of the ledger call and its sign-in together (1 + 5 + 1 + 2 seconds).
      */
     public static final Duration ATTEMPT_WINDOW = Duration.ofSeconds(10);
 
@@ -46,6 +46,10 @@ public class Transfer {
     /** Chosen by the client, once per transfer. It is unique, so a repeated request cannot become a second transfer. */
     @Column(name = "idempotency_key", nullable = false, unique = true, updatable = false)
     private UUID idempotencyKey;
+
+    /** Who asked for it, and may look it up. Null only for transfers saved before sign-in existed (Day 14). */
+    @Column(name = "customer_id", updatable = false)
+    private UUID customerId;
 
     @Column(name = "from_account_number", nullable = false, length = 12, updatable = false)
     private String fromAccountNumber;
@@ -87,8 +91,14 @@ public class Transfer {
     protected Transfer() {}
 
     private Transfer(
-            UUID idempotencyKey, String fromAccountNumber, String toAccountNumber, Money amount, String description) {
+            UUID customerId,
+            UUID idempotencyKey,
+            String fromAccountNumber,
+            String toAccountNumber,
+            Money amount,
+            String description) {
         this.id = UUID.randomUUID();
+        this.customerId = Objects.requireNonNull(customerId, "customerId must not be null");
         this.idempotencyKey = Objects.requireNonNull(idempotencyKey, "idempotencyKey must not be null");
         this.fromAccountNumber = requireAccountNumber(fromAccountNumber, "from");
         this.toAccountNumber = requireAccountNumber(toAccountNumber, "to");
@@ -109,12 +119,18 @@ public class Transfer {
     /**
      * Creates a new, pending transfer. No money moves yet.
      *
+     * @param customerId the customer who asks for it
      * @param idempotencyKey the client's own id for this request, the same when it retries
      * @param description optional; surrounding spaces are removed and a blank text counts as none
      */
     public static Transfer request(
-            UUID idempotencyKey, String fromAccountNumber, String toAccountNumber, Money amount, String description) {
-        return new Transfer(idempotencyKey, fromAccountNumber, toAccountNumber, amount, description);
+            UUID customerId,
+            UUID idempotencyKey,
+            String fromAccountNumber,
+            String toAccountNumber,
+            Money amount,
+            String description) {
+        return new Transfer(customerId, idempotencyKey, fromAccountNumber, toAccountNumber, amount, description);
     }
 
     /**
@@ -193,6 +209,11 @@ public class Transfer {
 
     public UUID getIdempotencyKey() {
         return idempotencyKey;
+    }
+
+    /** The customer who asked for it, or null when that is not known. */
+    public UUID getCustomerId() {
+        return customerId;
     }
 
     public String getFromAccountNumber() {

@@ -4,18 +4,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
+import io.github.rameshbabu.bankflow.account.SignedIn;
 import io.github.rameshbabu.bankflow.common.Money;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -32,6 +35,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -42,6 +46,7 @@ import org.springframework.test.web.servlet.ResultActions;
 @SpringBootTest(properties =
         "spring.datasource.url=jdbc:h2:mem:ledger-test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH")
 @AutoConfigureMockMvc
+@SignedIn(role = "SERVICE")
 class LedgerApiTest {
 
     private static final String A = "100000000001";
@@ -109,12 +114,14 @@ class LedgerApiTest {
 
         assertThat(balance(A)).isEqualByComparingTo("69.75");
         assertThat(balance(B)).isEqualByComparingTo("80.25");
-        mockMvc.perform(get("/api/v1/accounts/{number}/statement", A))
+        var admin = jwt().jwt(token -> token.claim("realm_access", Map.of("roles", List.of("ADMIN"))))
+                .authorities(new SimpleGrantedAuthority("ROLE_ADMIN")); // a service may not read statements
+        mockMvc.perform(get("/api/v1/accounts/{number}/statement", A).with(admin))
                 .andExpect(jsonPath("$.totalEntries").value(1))
                 .andExpect(jsonPath("$.entries[0].transactionId").value(transactionId))
                 .andExpect(jsonPath("$.entries[0].type").value("DEBIT"))
                 .andExpect(jsonPath("$.entries[0].balanceAfter").value(69.75));
-        mockMvc.perform(get("/api/v1/accounts/{number}/statement", B))
+        mockMvc.perform(get("/api/v1/accounts/{number}/statement", B).with(admin))
                 .andExpect(jsonPath("$.totalEntries").value(1))
                 .andExpect(jsonPath("$.entries[0].transactionId").value(transactionId))
                 .andExpect(jsonPath("$.entries[0].type").value("CREDIT"))

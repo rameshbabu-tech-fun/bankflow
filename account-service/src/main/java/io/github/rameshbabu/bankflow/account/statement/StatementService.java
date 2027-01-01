@@ -3,12 +3,13 @@ package io.github.rameshbabu.bankflow.account.statement;
 import io.github.rameshbabu.bankflow.account.account.Account;
 import io.github.rameshbabu.bankflow.account.account.AccountNotFoundException;
 import io.github.rameshbabu.bankflow.account.account.AccountRepository;
+import io.github.rameshbabu.bankflow.web.Caller;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Reads account statements. */
+/** Reads account statements. Customers can read only those of their own accounts. */
 @Service
 @Transactional(readOnly = true)
 public class StatementService {
@@ -24,8 +25,9 @@ public class StatementService {
         this.entries = entries;
     }
 
-    public StatementResponse find(String accountNumber, StatementQuery query) {
+    public StatementResponse find(Caller caller, String accountNumber, StatementQuery query) {
         Account account = accounts.findByAccountNumber(accountNumber)
+                .filter(found -> caller.mayAccess(found.getCustomer().getId()))
                 .orElseThrow(() -> new AccountNotFoundException(accountNumber));
         return StatementResponse.from(
                 account,

@@ -25,6 +25,13 @@ spring:
   h2:
     console:
       enabled: true # browse the tables at http://localhost:8081/h2-console
+  security:
+    oauth2:
+      resourceserver:
+        jwt: # every request needs an access token that this Keycloak issued for bankflow
+          issuer-uri: ${KEYCLOAK_ISSUER:http://localhost:8180/realms/bankflow}
+          jwk-set-uri: ${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/certs
+          audiences: bankflow
 
 server:
   port: 8081

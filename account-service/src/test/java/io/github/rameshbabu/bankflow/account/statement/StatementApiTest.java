@@ -7,9 +7,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import io.github.rameshbabu.bankflow.account.SignedIn;
 import io.github.rameshbabu.bankflow.account.account.Account;
 import io.github.rameshbabu.bankflow.account.account.AccountRepository;
 import io.github.rameshbabu.bankflow.common.Money;
+import io.github.rameshbabu.bankflow.web.Caller;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -27,7 +29,10 @@ import org.springframework.transaction.annotation.Transactional;
 @SpringBootTest
 @AutoConfigureMockMvc
 @Transactional
+@SignedIn(role = "ADMIN")
 class StatementApiTest {
+
+    private static final Caller ADMIN = new Caller(null, true);
 
     private static final String STATEMENT = "/api/v1/accounts/100000000001/statement";
 
@@ -81,7 +86,7 @@ class StatementApiTest {
 
         List<UUID> seen = new ArrayList<>();
         for (int page = 0; page < 5; page++) {
-            service.find("100000000002", new StatementQuery(null, null, null, null, null, page, 2))
+            service.find(ADMIN, "100000000002", new StatementQuery(null, null, null, null, null, page, 2))
                     .entries()
                     .forEach(entry -> seen.add(entry.id()));
         }
@@ -95,7 +100,7 @@ class StatementApiTest {
         for (String number : List.of("100000000001", "100000000002", "100000000003")) {
             Money balance = usd("0");
             for (StatementResponse.Entry entry : service.find(
-                            number, new StatementQuery(null, null, null, null, null, 0, 100))
+                            ADMIN, number, new StatementQuery(null, null, null, null, null, 0, 100))
                     .entries()
                     .reversed()) {
                 Money amount = new Money(entry.amount(), Money.USD);

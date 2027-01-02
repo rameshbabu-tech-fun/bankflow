@@ -65,6 +65,9 @@ SERVICE="Authorization: Bearer $(keycloak/token.sh transfer-service)"  # for the
 
 The tokens work for 30 minutes. After that you get `401`; run the two lines again.
 
+The examples up to Day 14 call each service directly, on port 8081 or 8082. Real clients use the gateway on port 8080, see
+[Use one address for everything](#use-one-address-for-everything-day-15).
+
 ### Look at the account-service database (Day 2)
 
 By default the account-service runs on an **in-memory H2 database in PostgreSQL mode**, so you need nothing
@@ -646,6 +649,76 @@ password itself, which is fine for a demo; a real app would use Keycloak's login
 The notification-service has no API, so it needs no sign-in. The tests with a real Keycloak (`KeycloakIT`) need Docker and
 run in `./mvnw verify`.
 
+### Use one address for everything (Day 15)
+
+Clients should not need to know which service does what. From today they send every request to the api-gateway on port 8080. It
+checks the token, counts the requests of each user, and passes the request on.
+
+```mermaid
+flowchart LR
+    c([Client]) --> gw[api-gateway :8080<br/>token? too many requests?]
+    gw -- /api/v1/accounts --> acc[account-service :8081]
+    gw -- /api/v1/transfers --> trf[transfer-service :8082]
+    trf -- ledger --> acc
+```
+
+1. Start Keycloak as on Day 14, then the three services, each in its own terminal (after the `install` step above):
+   ```bash
+   ./mvnw -pl account-service spring-boot:run
+   ./mvnw -pl transfer-service spring-boot:run
+   ./mvnw -pl api-gateway spring-boot:run
+   ```
+2. Get a token and use both services through port 8080:
+   ```bash
+   ADA="Authorization: Bearer $(keycloak/token.sh ada)"
+
+   curl -i -H "$ADA" localhost:8080/api/v1/accounts/100000000001
+   curl -i -H "$ADA" -X POST localhost:8080/api/v1/transfers -H "Content-Type: application/json" \
+     -H "Idempotency-Key: $(uuidgen)" \
+     -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":5,"currency":"USD"}'
+   ```
+3. Try what the gateway refuses:
+   ```bash
+   # No token: 401, and no service hears about it
+   curl -i localhost:8080/api/v1/accounts/100000000001
+
+   # The ledger is not reachable from outside: 403, even with the token of the transfer-service
+   SERVICE="Authorization: Bearer $(keycloak/token.sh transfer-service)"
+   curl -i -H "$SERVICE" -X POST localhost:8080/api/v1/ledger/transfers
+   ```
+
+**Send too many requests.** Twelve transfers at once, but a user may send only 10:
+
+```bash
+for i in $(seq 12); do
+  curl -s -o /dev/null -w "%{http_code}\n" -H "$ADA" -X POST localhost:8080/api/v1/transfers \
+    -H "Content-Type: application/json" -H "Idempotency-Key: $(uuidgen)" \
+    -d '{"fromAccountNumber":"100000000002","toAccountNumber":"100000000001","amount":1,"currency":"USD"}'
+done
+```
+
+The last ones answer `429` instead of `201`. (If you ran step 2 less than a minute ago, its transfer may still count.) Run the
+`curl` of step 2 right afterwards to see the whole answer: the header `Retry-After: 6` says how many seconds to wait, at most.
+
+| Limit per user | At once | Then |
+|---|---|---|
+| All requests | 60 | 1 per second |
+| New transfers, counted on top | 10 | 1 every 6 seconds |
+
+**Stop a service.** Press Ctrl+C in the terminal of the account-service and ask for the account again: `503 service-unavailable`.
+
+The gateway's own errors have the same format as all others (Day 4). Errors of a service pass through unchanged.
+
+| `type` (after `urn:bankflow:problem:`) | Status | Meaning |
+|---|---|---|
+| `not-signed-in`, `not-allowed`, `sign-in-unavailable` | 401, 403, 503 | As on Day 14 |
+| `too-many-requests` | 429 | Not processed; send it again after `Retry-After` seconds |
+| `service-unavailable` | 503 | A service did not answer. Send a transfer again with the same `Idempotency-Key` |
+
+The limits are in the api-gateway's `application.yml` (`bankflow.rate-limits`). `ACCOUNTS_URL` and `TRANSFERS_URL` say where the
+services are, and `KEYCLOAK_ISSUER` which Keycloak to trust. Ports 8081 and 8082 stay open on your computer, which is
+handy for trying things; in a real installation only the gateway may be reachable from outside.
+
 ### Run a service on your own PostgreSQL
 
 To use a PostgreSQL server instead of H2, start a service with the `postgres` profile
@@ -670,12 +743,13 @@ database: `accounts`, `transfers` and `notifications` by default. The profile ru
 | 12 | Kafka publisher: with the `kafka` profile the relay sends each event to the `transfer-events` topic and marks it as published only after Kafka has confirmed it; key and headers let receivers keep order and skip repeats; the service starts and works while Kafka is down; tests on a real Kafka, including an outage |
 | 13 | Notification consumer: the notification-service reads the `transfer-events` topic and sends a simulated message to both sides of a transfer; repeated events send nothing, backed by a unique constraint; retries with growing delays, then a dead-letter topic; account numbers are masked in messages and logs; tests on a real Kafka and PostgreSQL |
 | 14 | Sign-in with Keycloak: every request needs a JWT access token, with the roles `CUSTOMER`, `ADMIN` and `SERVICE`; customers reach only their own accounts and transfers, and someone else's look as if they did not exist; the transfer-service signs in as itself to use the ledger; 401 and 403 in the common error format; tests for every rule, and with tokens of a real Keycloak |
+| 15 | API gateway with Spring Cloud Gateway: one address for accounts and transfers, a token check before anything reaches a service, and no way to the ledger from outside; rate limits per user, stricter for new transfers, with `429` and `Retry-After`; a clear `503` when a service does not answer; tests over real HTTP against stand-in services, and with tokens of a real Keycloak |
 
 ## Roadmap
 
 - [x] Week 1: project foundation and the account service (Days 1 to 5)
 - [x] Week 2: transfers, double-entry ledger, idempotency and limits (Days 6 to 10)
-- [ ] Week 3: transactional outbox, Kafka events, notifications, Keycloak security, gateway
+- [x] Week 3: transactional outbox, Kafka events, notifications, Keycloak security, gateway (Days 11 to 15)
 - [ ] Week 4: resilience, observability, Docker and Kubernetes, AWS deployment guide
 
 ## Design notes
@@ -729,6 +803,13 @@ database: `accounts`, `transfers` and `notifications` by default. The profile ru
   than they do. It moves money with its own token, because customers must not reach the ledger directly.
 - **Checking a token needs no call.** The services load Keycloak's public keys once and keep them for a while, so a short
   outage of Keycloak stops new sign-ins but not the people who already have a token.
+- **The gateway checks tokens, and the services check them again.** The gateway keeps strangers out early; the services do not
+  rely on it, because someone inside the network could go around it.
+- **Requests are counted per user, not per address.** Many customers can share one internet address, and a new token does not
+  reset the count. Each running gateway counts for itself, in memory; with several of them, the counts would have to move to a shared
+  store such as Redis.
+- **The gateway never repeats a request by itself.** After a timeout nobody knows what the service has done, so the client
+  decides, and the `Idempotency-Key` makes that safe.
 - **Flyway owns the schema.** Hibernate runs with `ddl-auto: validate`, so an entity that drifts from the SQL fails
   at startup and in the tests. Balances are `NUMERIC(19,4)`, never floating point.
 - **Filters are small, combinable Specifications.** Each optional filter is one condition, so there is no repository

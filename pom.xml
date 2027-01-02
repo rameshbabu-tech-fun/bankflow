@@ -30,6 +30,8 @@
     <properties>
         <java.version>25</java.version>
         <jacoco.version>0.8.14</jacoco.version>
+        <spring-cloud.version>2025.1.6</spring-cloud.version> <!-- the release train for Spring Boot 4.0 and 4.1 -->
+        <bucket4j.version>8.24.0</bucket4j.version>
     </properties>
 
     <dependencyManagement>
@@ -43,6 +45,18 @@
                 <groupId>io.github.rameshbabu.bankflow</groupId>
                 <artifactId>common-web</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.bucket4j</groupId>
+                <artifactId>bucket4j_jdk17-core</artifactId>
+                <version>${bucket4j.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

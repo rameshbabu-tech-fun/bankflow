@@ -4,9 +4,29 @@ spring:
   threads:
     virtual:
       enabled: true
+  http:
+    clients: # for calls to the services
+      connect-timeout: 1s
+      # Longer than the transfer-service needs when its own calls are slow, so the client gets its better answer
+      read-timeout: 20s
+  security:
+    oauth2:
+      resourceserver:
+        jwt: # every request needs an access token that this Keycloak issued for bankflow
+          issuer-uri: ${KEYCLOAK_ISSUER:http://localhost:8180/realms/bankflow}
+          jwk-set-uri: ${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/certs
+          audiences: bankflow
 
 server:
   port: 8080
+
+bankflow:
+  services:
+    accounts: ${ACCOUNTS_URL:http://localhost:8081}
+    transfers: ${TRANSFERS_URL:http://localhost:8082}
+  rate-limits: # per user: this many requests at once, then refilled evenly over the time
+    all-requests: { requests: 60, per: 1m }
+    new-transfers: { requests: 10, per: 1m }
 
 management:
   endpoints:

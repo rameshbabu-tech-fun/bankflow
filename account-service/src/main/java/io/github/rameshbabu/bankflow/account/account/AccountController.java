@@ -16,7 +16,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.util.UriComponentsBuilder;
 
 /**
  * REST API for accounts. It only translates between HTTP and {@link AccountService}.
@@ -40,10 +39,10 @@ class AccountController {
     @PostMapping
     ResponseEntity<AccountResponse> open(
             @AuthenticationPrincipal Jwt token,
-            @Valid @RequestBody OpenAccountRequest request,
-            UriComponentsBuilder uri) {
+            @Valid @RequestBody OpenAccountRequest request) {
         AccountResponse account = service.open(Caller.from(token), request);
-        URI location = uri.path("/api/v1/accounts/{accountNumber}").build(account.accountNumber());
+        // Without a host name, so it is also right for a client that came through the gateway
+        URI location = URI.create("/api/v1/accounts/" + account.accountNumber());
         return ResponseEntity.created(location).body(account);
     }
 

@@ -67,7 +67,7 @@ class AccountControllerTest {
                                 {"customerId": "%s", "type": "CHECKING", "currency": "USD"}
                                 """.formatted(CUSTOMER_ID)))
                 .andExpect(status().isCreated())
-                .andExpect(header().string("Location", "http://localhost/api/v1/accounts/" + NUMBER))
+                .andExpect(header().string("Location", "/api/v1/accounts/" + NUMBER))
                 .andExpect(jsonPath("$.accountNumber").value(NUMBER));
     }
 
